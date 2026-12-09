@@ -158,6 +158,12 @@ app.whenReady().then(async () => {
   function voicesFor(id: number) {
     let v = voices.get(id);
     if (!v) {
+      // One meeting records at a time, so another meeting's stream was left by a window that went
+      // away mid-recording; it holds the live model, which this meeting's stream waits for.
+      for (const [other, stale] of voices) {
+        void stale.abort();
+        voices.delete(other);
+      }
       v = new LiveVoices(openVoiceStream, {
         used: () => speakersUsed(id),
         place: (named) => {
@@ -431,11 +437,16 @@ app.whenReady().then(async () => {
   async function finish(id: number) {
     db.setStatus(id, "processing");
     notify(id);
-    const error = (await stopLive(id)) ?? pausedErrors.get(id) ?? null;
+    let error: string | null;
+    try {
+      error = (await stopLive(id)) ?? pausedErrors.get(id) ?? null;
+    } finally {
+      // Not awaited: the meeting is done while the last lines' voices are placed. Always ended,
+      // since an open stream holds the live model for the next meeting.
+      void voices.get(id)?.finish();
+      voices.delete(id);
+    }
     pausedErrors.delete(id);
-    // Not awaited: the meeting is done while the last lines' voices are placed.
-    void voices.get(id)?.finish();
-    voices.delete(id);
     db.clampUtterances(id);
     if (db.hasUtterances(id)) db.setStatus(id, "done", error);
     else db.setStatus(id, "error", error ?? storedMessage("error.nothingTranscribed"));

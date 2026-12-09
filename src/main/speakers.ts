@@ -27,21 +27,32 @@ export function speakerTurns(segments: SpeakerSegment[]): Turn[] {
 
 /**
  * Turns fit to transcribe one by one, in time order. Nemotron finds many very short turns (a
- * quarter under 0.5 s on an hour's meeting): one shorter than `minSec` joins the turn before it,
- * or the one after when it comes first. A turn overlapping earlier ones starts where they end,
- * so no audio is transcribed twice; one inside an earlier turn is dropped.
+ * quarter under 0.5 s on an hour's meeting): one shorter than `minSec` joins the turn just before
+ * it, or else the one just after, when the gap is under JOIN_GAP_SEC and the joined turn stays
+ * within MAX_TURN_SEC; otherwise it stays a turn of its own, so no turn reaches across silence.
+ * A turn overlapping earlier ones starts where they end, so no audio is transcribed twice; one
+ * inside an earlier turn is dropped.
  */
 export function cleanTurns(segments: SpeakerSegment[], minSec = 0.5): SpeakerSegment[] {
-  const out: SpeakerSegment[] = [];
-  let lead: SpeakerSegment | undefined; // short turns before the first long one
+  const short = (t: SpeakerSegment) => t.end - t.start < minSec;
+  const joins = (a: SpeakerSegment, b: SpeakerSegment) => b.start - a.end < JOIN_GAP_SEC && b.end - a.start <= MAX_TURN_SEC;
+  const pieces: SpeakerSegment[] = [];
   for (const s of [...segments].sort((a, b) => a.start - b.start)) {
-    const last = out.at(-1);
+    const last = pieces.at(-1);
     const start = last ? Math.max(s.start, last.end) : s.start;
-    if (s.end - start >= minSec) out.push({ start: last ? start : Math.min(start, lead?.start ?? start), end: s.end, speaker: s.speaker });
-    else if (last) last.end = Math.max(last.end, s.end);
-    else lead = { start: lead?.start ?? s.start, end: Math.max(lead?.end ?? s.end, s.end), speaker: lead?.speaker ?? s.speaker };
+    if (s.end <= start) continue;
+    const piece = { start, end: s.end, speaker: s.speaker };
+    if (last && short(piece) && joins(last, piece)) last.end = piece.end;
+    else pieces.push(piece);
   }
-  return out.length || !lead ? out : [lead];
+  // A short piece that could not join the turn before it joins the one after, when close.
+  const out: SpeakerSegment[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const [piece, next] = [pieces[i], pieces[i + 1]];
+    if (next && short(piece) && joins(piece, next)) next.start = piece.start;
+    else out.push(piece);
+  }
+  return out;
 }
 
 /**

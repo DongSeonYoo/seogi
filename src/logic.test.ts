@@ -638,16 +638,22 @@ test("turns for import fold short turns into a neighbour and never cover the sam
   // Nemotron groups turns by speaker, not by time.
   const turns = cleanTurns([
     { start: 2, end: 6, speaker: 1 },
-    { start: 9, end: 9.3, speaker: 1 }, // short: joins the turn before (voice 2's)
-    { start: 0.5, end: 0.8, speaker: 2 }, // short and first: joins the turn after
+    { start: 9.5, end: 9.8, speaker: 1 }, // short, just after: joins the turn before (voice 2's)
+    { start: 1.2, end: 1.5, speaker: 2 }, // short and first: joins the turn just after
     { start: 5, end: 9, speaker: 2 }, // overlaps voice 1: starts where it ends
     { start: 6.5, end: 8, speaker: 3 }, // inside voice 2's turn: dropped
     { start: 12, end: 14, speaker: 3 },
+    { start: 40, end: 40.3, speaker: 1 }, // short, after a long silence: its own turn
+    { start: 45, end: 74.8, speaker: 2 },
+    { start: 75, end: 75.3, speaker: 3 }, // close, but joining would pass 30 s: its own turn
   ]);
   assert.deepEqual(turns, [
-    { start: 0.5, end: 6, speaker: 1 },
-    { start: 6, end: 9.3, speaker: 2 },
+    { start: 1.2, end: 6, speaker: 1 },
+    { start: 6, end: 9.8, speaker: 2 },
     { start: 12, end: 14, speaker: 3 },
+    { start: 40, end: 40.3, speaker: 1 },
+    { start: 45, end: 74.8, speaker: 2 },
+    { start: 75, end: 75.3, speaker: 3 },
   ]);
   assert.deepEqual(cleanTurns([{ start: 1, end: 1.2, speaker: 1 }]), [{ start: 1, end: 1.2, speaker: 1 }]);
 });
