@@ -41,7 +41,7 @@
 
 | | Runs on | Options |
 |---|---|---|
-| Live captions | This Mac | Cohere Transcribe 2 (2B or Nano, downloaded in Settings), Apple's on-device speech recognition (macOS 26), or an OpenAI API key |
+| Live captions | This Mac | Cohere Transcribe 2 Nano by default or the 2B model (downloaded once in Settings › AI Models), Apple's on-device speech recognition (macOS 26), or an OpenAI API key |
 | Notes and translation | Your plan or key | Sign in with ChatGPT (Plus or Pro), or an OpenAI or Anthropic API key |
 
 Meetings, audio and settings stay in `~/Library/Application Support/Seogi`. API keys are encrypted with the macOS keychain.
