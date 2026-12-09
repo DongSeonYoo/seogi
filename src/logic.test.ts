@@ -92,43 +92,6 @@ test("a named voice is named on every line, in the export too, and an empty name
   assert.deepEqual(db.getMeeting(id)!.speakerNames, {});
 });
 
-test("the voice ring keeps the last minutes by stretch time; a line joins a voice when alike enough and starts one when long and unlike all", async () => {
-  const { AudioRing, placeVoice } = await import("./main/speakers.ts");
-  const ring = new AudioRing();
-  const sec = (n: number, v: number) => new Int16Array(16000 * n).fill(v);
-  ring.push(sec(200, 100));
-  ring.push(sec(200, 200)); // the first 100 s have been overwritten
-  assert.equal(ring.slice(10, 12), null);
-  assert.equal(ring.slice(150, 150.5), null); // under a second: too little voice
-  const s = ring.slice(390, 420)!;
-  assert.equal(s.length, 16000 * 8); // at most 8 s of a line
-  assert.ok(Math.abs(s[0] - 200 / 32768) < 1e-9);
-  const unit = (...v: number[]) => Float32Array.from(v, (x) => x / Math.hypot(...v));
-  const voices = new Map([[1, unit(1, 0, 0)], [2, unit(0, 1, 0)]]);
-  assert.equal(placeVoice(unit(0.9, 0.2, 0), 2, voices), 1);
-  assert.equal(placeVoice(unit(0.4, 0.4, 0.82), 2, voices), null); // like neither enough, too short to tell
-  assert.equal(placeVoice(unit(0.4, 0.4, 0.82), 4, voices), 1); // long: the closest voice
-  assert.equal(placeVoice(unit(0.45, 0.3, 0.84), 2, voices), 1); // short, but clearly closer to one
-  assert.equal(placeVoice(unit(0.1, 0.1, 0.99), 4, voices), "new");
-  assert.equal(placeVoice(unit(0.1, 0.1, 0.99), 4, new Map()), "new"); // the first voice heard
-});
-
-test("a recording's voices are means of their lines, and a new voice waits for a second line like it", async () => {
-  const { VoiceBook } = await import("./main/speakers.ts");
-  const unit = (...v: number[]) => Float32Array.from(v, (x) => x / Math.hypot(...v));
-  const book = new VoiceBook();
-  let n = 0;
-  const next = () => ++n;
-  assert.deepEqual([...book.place(1, unit(1, 0, 0), 4, next)], [[1, 1]]); // the first voice: at once
-  assert.deepEqual([...book.place(2, unit(0, 0, 1), 4, next)], []); // unlike it: held, not a voice yet
-  assert.deepEqual([...book.place(3, unit(0.95, 0.3, 0), 4, next)], [[3, 1]]);
-  assert.deepEqual([...book.place(4, unit(0, 0.4, 1), 4, next)], [[2, 2], [4, 2]]); // like line 2: both are voice 2
-  // The mean of voice 1 moved toward line 3, so a line between them is closer to it than either was.
-  assert.deepEqual([...book.place(5, unit(0.6, 0.4, 0.05), 2, next)], [[5, 1]]);
-  book.merge(2, 1);
-  assert.deepEqual([...book.keys()], [1]);
-});
-
 test("a short unnamed line between two lines of one voice takes it, unless it is a lone acknowledgement", async () => {
   const { nameBetween } = await import("./main/speakers.ts");
   const line = (id: number, startSec: number, speaker: number | null, text = "So there's that.") => ({ id, startSec, speaker, text });
@@ -526,25 +489,6 @@ test("a pending audio deletion survives restart without reusing its meeting id",
     db.raw.close();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("model cleanup waits for active downloads and removes only abandoned temp folders", async (t) => {
-  const { cleanModelDownloads } = await import("./main/modelFiles.ts");
-  const { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "seogi-model-cleanup-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const active = mkdtempSync(join(dir, `download-${process.pid}-`));
-  const stale = mkdtempSync(join(dir, "download-"));
-  writeFileSync(join(stale, "unfinished.part"), "incomplete");
-  mkdirSync(join(dir, "speaker-model"));
-  writeFileSync(join(dir, "download-abcdef"), "keep");
-  cleanModelDownloads(dir);
-  assert.equal(readdirSync(dir).length, 4);
-  rmSync(active, { recursive: true });
-  cleanModelDownloads(dir);
-  assert.deepEqual(readdirSync(dir).sort(), ["download-abcdef", "speaker-model"]);
 });
 
 test("library changes undo and redo, deletes purge for real, and a resummary keeps a typed title", async () => {

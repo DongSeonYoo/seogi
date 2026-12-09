@@ -28,7 +28,6 @@ import { openDb } from "./db";
 import { History, perform } from "./library";
 import { diarize, openVoiceStream, stopDiarize } from "./diarize";
 import { LiveVoices } from "./liveVoices";
-import { cleanModelDownloads } from "./modelFiles";
 import { assignSpeakers, cleanTurns, nameBetween, speakerTurns } from "./speakers";
 import { LiveCaptions, openLiveStream } from "./live";
 import { openLocalStream } from "./localSpeech";
@@ -853,7 +852,6 @@ app.whenReady().then(async () => {
   });
   win.once("ready-to-show", () => {
     void removeAudio(pendingAudio);
-    cleanModelDownloads(modelsDir);
   });
   load(win);
   win.on("closed", () => (win = null));

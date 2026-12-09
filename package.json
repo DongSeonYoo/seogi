@@ -26,7 +26,6 @@
     "zod": "^4.6.7"
   },
   "dependencies": {
-    "sherpa-onnx-node": "^2.0.1",
     "transcribe-cpp": "0.6.0"
   },
   "scripts": {
@@ -48,7 +47,6 @@
       "out/**"
     ],
     "asarUnpack": [
-      "node_modules/sherpa-onnx-*/**",
       "node_modules/koffi/**",
       "node_modules/transcribe-cpp/**",
       "node_modules/@transcribe-cpp/**"
