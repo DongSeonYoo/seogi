@@ -4,6 +4,7 @@ import type {
   Library,
   LibraryOp,
   LibraryView,
+  LiveChoice,
   LiveView,
   MeetingDetail,
   MeetingRow,
@@ -231,11 +232,13 @@ export function App() {
 
   async function begin() {
     setNotice(null);
-    const { recording: options, live: liveModel } = await api.getSettings();
+    const { recording: options } = await api.getSettings();
     // Records into the open session if it has not been recorded yet, else into a new one.
     const session = current?.status === "new" && !preparingAudio(current.id) ? current : null;
     const id = session?.id ?? (await api.createMeeting(typeof view === "number" ? view : null));
-    if (!(await api.startMeeting(id))) return;
+    // The main process picks what captions run on; GPT-Live runs here, so it must be the same.
+    const live = await api.startMeeting(id);
+    if (!live) return;
     // Recording from the press on: the toolbar flips to Stop while capture (and its permission
     // prompts) is still being set up.
     const rec: Recording = { id, startedAt: Date.now(), offsetSec: 0 };
@@ -245,12 +248,12 @@ export function App() {
     setSelected(id);
     setGuide(false);
     if (cancelRef.current) return endRecording(rec);
-    if (await capture(rec, options, { provider: liveModel.provider, model: session?.liveModel ?? liveModel.model }))
+    if (await capture(rec, options, live))
       if (cancelRef.current) await endRecording(rec);
   }
 
   /** Starts capture and captions for `rec`; false (with a notice) when they could not start. */
-  async function capture(rec: Recording, options: Settings["recording"], live: Settings["live"]) {
+  async function capture(rec: Recording, options: Settings["recording"], live: LiveChoice) {
     const { id, offsetSec } = rec;
     const captions = liveCaptionHooks(id, live);
     try {
@@ -327,16 +330,17 @@ export function App() {
     cancelRef.current = false;
     startingRef.current = (async () => {
       setNotice(null);
-      const [{ recording: options, live }, offsetSec] = await Promise.all([api.getSettings(), api.continueMeeting(m.id)]);
-      if (offsetSec === null) return;
+      const [{ recording: options }, started] = await Promise.all([api.getSettings(), api.continueMeeting(m.id)]);
+      if (started === null) return;
+      const { offsetSec, live } = started;
       const rec: Recording = { id: m.id, startedAt: Date.now(), offsetSec };
       recordingRef.current = rec;
       setRecording(rec);
       if (cancelRef.current) return endRecording(rec);
-      const started = await capture(rec, options, { provider: live.provider, model: m.liveModel ?? live.model });
+      const captured = await capture(rec, options, live);
       // Capture failed (left paused) or was stopped while starting: the meeting ends as it was.
-      if (!started && recordingRef.current?.id === m.id) await endRecording(recordingRef.current);
-      else if (started && cancelRef.current) await endRecording(rec);
+      if (!captured && recordingRef.current?.id === m.id) await endRecording(recordingRef.current);
+      else if (captured && cancelRef.current) await endRecording(rec);
     })().finally(() => (startingRef.current = null));
   }
 
@@ -348,14 +352,16 @@ export function App() {
       await pausingRef.current;
       const paused = recordingRef.current;
       if (!paused || paused.startedAt !== null) return;
-      const [{ recording: options, live }, m] = await Promise.all([api.getSettings(), api.getMeeting(paused.id)]);
+      const { recording: options } = await api.getSettings();
       // Stopped while this was getting ready: nothing to resume.
-      if (recordingRef.current !== paused || !(await api.resumeMeeting(paused.id, paused.offsetSec))) return;
+      if (recordingRef.current !== paused) return;
+      const live = await api.resumeMeeting(paused.id, paused.offsetSec);
+      if (!live) return;
       if (recordingRef.current !== paused) return; // stopped meanwhile; the stop ended that session
       const rec: Recording = { ...paused, startedAt: Date.now() };
       recordingRef.current = rec;
       setRecording(rec);
-      if (await capture(rec, options, { provider: live.provider, model: m?.liveModel ?? live.model }))
+      if (await capture(rec, options, live))
         if (cancelRef.current) await endRecording(rec);
     })().finally(() => (startingRef.current = null));
   }

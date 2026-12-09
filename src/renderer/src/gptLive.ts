@@ -1,5 +1,5 @@
 import { appendDelta, SENTENCE_END } from "../../shared/text.ts";
-import { GPT_LIVE_MODEL, GPT_LIVE_TAIL_MS, type LiveEvent, type Track } from "../../shared/types.ts";
+import { GPT_LIVE_MODEL, GPT_LIVE_TAIL_MS, type LiveChoice, type LiveEvent, type Track } from "../../shared/types.ts";
 import type { RecordingOptions } from "./recorder";
 
 /**
@@ -285,7 +285,7 @@ async function session(
  * Recorder hooks that feed live captions for `meetingId`: PCM frames to the main process for the
  * streaming providers, or WebRTC sessions for GPT-Live. Call `stop` when the recording ends.
  */
-export function liveCaptionHooks(meetingId: number, live: { provider: string; model: string }, testToken?: number) {
+export function liveCaptionHooks(meetingId: number, live: LiveChoice, testToken?: number) {
   let stopGptLive: (() => void) | null = null;
   let stopped = false;
   const gpt = live.provider === "qgrid" && live.model === GPT_LIVE_MODEL;

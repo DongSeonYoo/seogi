@@ -3,7 +3,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import qgrid from "@cartanova/qgrid-ai-sdk";
 import { generateText, Output, streamText, transcribe, type LanguageModel } from "ai";
 import { z } from "zod";
-import type { ConnectionResult, ConnectionRole, SpeakerNames, Summary, Utterance } from "../shared/types";
+import type { ConnectionResult, ConnectionRole, LiveChoice, SpeakerNames, Summary, Utterance } from "../shared/types";
 import { glossaryPrompt, glossaryTerms, isPromptEcho, type Transcript } from "./transcription.ts";
 import { transcribeLocalFile } from "./localSpeech.ts";
 import { chatgptFetch } from "./chatgpt.ts";
@@ -14,19 +14,22 @@ import { summarizeParts, SUMMARY_INPUT, SUMMARY_OUTPUT, type CitedNotes } from "
 /** Imported audio files go through a file transcriber of the live caption provider: faster than real time. */
 const FILE_MODEL = { qgrid: "openai/gpt-transcribe", openai: "gpt-4o-transcribe" } as const;
 
-/** One piece of an imported file, with the meeting's glossary; `lang` "auto" lets the model detect it. */
-export async function transcribeFile(store: SettingsStore, wav: Uint8Array, glossary: string, lang = store.get().language, abortSignal?: AbortSignal): Promise<Transcript> {
+/**
+ * One piece of an imported file (or a session's opening audio) through `live`'s provider, with the
+ * meeting's glossary; `lang` "auto" lets the model detect it.
+ */
+export async function transcribeFile(store: SettingsStore, live: LiveChoice, wav: Uint8Array, glossary: string, lang = store.get().language, abortSignal?: AbortSignal): Promise<Transcript> {
   const s = store.get();
-  if (s.live.provider === "local")
-    return isCohereModel(s.live.model)
-      ? transcribeCohereWav(s.live.model, wav, lang, abortSignal)
+  if (live.provider === "local")
+    return isCohereModel(live.model)
+      ? transcribeCohereWav(live.model, wav, lang, abortSignal)
       : transcribeLocalFile(wav, lang, glossaryTerms(glossary));
-  const id = FILE_MODEL[s.live.provider];
+  const id = FILE_MODEL[live.provider];
   // Detecting the language, a hint in another language (Korean names under "용어:") pulls short
   // lines toward it, so the glossary goes only with a chosen language, prefixed in that language.
   const prompt = glossary.trim() && lang !== "auto" ? glossaryPrompt(lang, glossary) : undefined;
   const model =
-    s.live.provider === "qgrid"
+    live.provider === "qgrid"
       ? qgrid.transcription(id as Parameters<typeof qgrid.transcription>[0], { serverUrl: s.qgridUrl })
       : createOpenAI({ apiKey: store.key("openai") }).transcription(id);
   // "auto" leaves language detection to the model.

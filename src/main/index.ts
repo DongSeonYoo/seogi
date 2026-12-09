@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { homedir } from "node:os";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { GPT_LIVE_MODEL, GPT_LIVE_TAIL_MS, IMPORT_CHUNK_SEC, LIVE_TEST_ID, type LiveEvent, type LiveView } from "../shared/types";
+import { GPT_LIVE_MODEL, GPT_LIVE_TAIL_MS, IMPORT_CHUNK_SEC, LIVE_TEST_ID, type LiveChoice, type LiveEvent, type LiveView } from "../shared/types";
 import type {
   AppInfo,
   AudioRef,
@@ -17,7 +17,6 @@ import type {
   ModelRole,
   ImportProgress,
   StorageInfo,
-  Settings,
   StoredSettings,
   Track,
 } from "../shared/types";
@@ -325,6 +324,8 @@ app.whenReady().then(async () => {
     captions: LiveCaptions; tailMs: number; token?: number;
     /** Audio recorded before this stretch (a paused meeting resumed); added to every caption time. */
     offsetSec: number;
+    /** What this session runs on; its opening audio is transcribed with the same provider. */
+    choice: LiveChoice;
     /** GPT-Live: captions come from the renderer's WebRTC sessions. */
     rendererDriven: boolean;
     /** The other side's recent audio, for naming voices live. */
@@ -359,11 +360,11 @@ app.whenReady().then(async () => {
 
   /**
    * Live captions are the meeting record: each finished segment is stored as it comes. The settings
-   * test (LIVE_TEST_ID) stores nothing. `override` picks another live model for that test.
+   * test (LIVE_TEST_ID) stores nothing. `choice` comes from liveChoice, or the test's pick.
    */
-  function startLive(id: number, override?: Settings["live"], token?: number, offsetSec = 0) {
+  function startLive(id: number, choice: LiveChoice, token?: number, offsetSec = 0) {
     const s = settings.get();
-    const { provider, model } = override ?? { provider: s.live.provider, model: liveModelFor(id) };
+    const { provider, model } = choice;
     const glossary = glossaryFor(id);
     const language = s.language === "auto" ? undefined : s.language;
     // Whisper models take no prompt (qgrid rejects it for gpt-realtime-whisper).
@@ -394,7 +395,7 @@ app.whenReady().then(async () => {
       !rendererDriven,
     );
     live.set(id, {
-      captions, token, offsetSec, rendererDriven, voice: new AudioRing(), tailMs: rendererDriven ? GPT_LIVE_TAIL_MS + 1000 : 0,
+      captions, token, offsetSec, choice, rendererDriven, voice: new AudioRing(), tailMs: rendererDriven ? GPT_LIVE_TAIL_MS + 1000 : 0,
       openings: new Set(), abort: new AbortController(), openingError: null,
     });
   }
@@ -403,9 +404,14 @@ app.whenReady().then(async () => {
   function glossaryFor(id: number) {
     return (id !== LIVE_TEST_ID && db.sessionOptions(id).glossary) || settings.get().glossary;
   }
-  function liveModelFor(id: number) {
-    const model = (id !== LIVE_TEST_ID && db.sessionOptions(id).liveModel) || settings.get().live.model;
-    return model === "whisper" ? "cohere-2" : model;
+  /**
+   * What a recording of `id` runs on: its own model, or the one in Settings. Resolved once, before
+   * the session starts, and returned to the renderer, which runs GPT-Live itself.
+   */
+  async function liveChoice(id: number): Promise<LiveChoice> {
+    const s = settings.get();
+    const model = db.sessionOptions(id).liveModel || s.live.model;
+    return { provider: s.live.provider, model: model === "whisper" ? "cohere-2" : model };
   }
 
   /** Audio is kept for playback only; the transcript comes from the live captions. */
@@ -511,11 +517,13 @@ app.whenReady().then(async () => {
     notify(id);
     return id;
   });
-  ipcMain.handle("startMeeting", (_e, id: number) => {
-    if (!db.startRecording(id)) return false;
-    startLive(id);
+  // Each start resolves its choice first, then checks and starts with no await in between.
+  ipcMain.handle("startMeeting", async (_e, id: number) => {
+    const choice = await liveChoice(id);
+    if (!db.startRecording(id)) return null;
+    startLive(id, choice);
     notify(id);
-    return true;
+    return choice;
   });
   // An audio file dropped on an unrecorded session, decoded by the renderer to 16 kHz mono. It is
   // one mixed track, kept as "system" (the other side), since nobody in it is the person at this
@@ -553,6 +561,7 @@ app.whenReady().then(async () => {
     let done = 0;
     let error: string | null = null;
     const glossary = glossaryFor(id);
+    const choice = await liveChoice(id);
     const worker = async () => {
       for (let turn = turns.shift(); turn; turn = turns.shift()) {
         // A little audio either side, so the first and last words are not clipped.
@@ -560,7 +569,7 @@ app.whenReady().then(async () => {
         const to = Math.min(pcm.length, Math.ceil((turn.end + TURN_PAD_SEC) * SAMPLE_RATE));
         try {
           const { transcribeFile } = await loadAI();
-          const t = await transcribeFile(settings, toWav(pcm.subarray(from, to)), glossary, language);
+          const t = await transcribeFile(settings, choice, toWav(pcm.subarray(from, to)), glossary, language);
           if (t.text)
             storeUtterances(
               id,
@@ -590,7 +599,7 @@ app.whenReady().then(async () => {
     const entry = sessionFor(id, token);
     if (!entry || entry.stopping) return;
     const work = loadAI().then(({ transcribeFile }) =>
-      transcribeFile(settings, toWav(pcm), glossaryFor(id), undefined, entry.abort.signal))
+      transcribeFile(settings, entry.choice, toWav(pcm), glossaryFor(id), undefined, entry.abort.signal))
       .then((t) => {
         if (!t.text || live.get(id) !== entry || entry.abort.signal.aborted) return;
         const lines = splitUtterances(t, entry.offsetSec, pcm.length / SAMPLE_RATE);
@@ -612,12 +621,12 @@ app.whenReady().then(async () => {
     db.setStatus(id, "new");
     notify(id);
   });
-  ipcMain.handle("startLiveTest", (_e, model?: Settings["live"]) => {
+  ipcMain.handle("startLiveTest", (_e, choice: LiveChoice) => {
     const previous = live.get(LIVE_TEST_ID);
     previous?.abort.abort();
     void stopLive(LIVE_TEST_ID);
     const token = ++testToken;
-    startLive(LIVE_TEST_ID, model, token);
+    startLive(LIVE_TEST_ID, choice, token);
     return token;
   });
   ipcMain.handle("stopLiveTest", async (_e, token: number) => {
@@ -699,17 +708,19 @@ app.whenReady().then(async () => {
     if (error && !pausedErrors.has(id)) pausedErrors.set(id, error);
   });
   // A finished meeting recorded on: captions and audio continue after what it already has.
-  ipcMain.handle("continueMeeting", (_e, id: number) => {
+  ipcMain.handle("continueMeeting", async (_e, id: number) => {
+    const choice = await liveChoice(id);
     const offsetSec = db.getMeeting(id)?.durationSec ?? 0;
     if (live.has(id) || !db.continueRecording(id)) return null;
-    startLive(id, undefined, undefined, offsetSec);
+    startLive(id, choice, undefined, offsetSec);
     notify(id);
-    return offsetSec;
+    return { offsetSec, live: choice };
   });
-  ipcMain.handle("resumeMeeting", (_e, id: number, offsetSec: number) => {
-    if (live.has(id) || db.getMeeting(id)?.status !== "recording") return false;
-    startLive(id, undefined, undefined, offsetSec);
-    return true;
+  ipcMain.handle("resumeMeeting", async (_e, id: number, offsetSec: number) => {
+    const choice = await liveChoice(id);
+    if (live.has(id) || db.getMeeting(id)?.status !== "recording") return null;
+    startLive(id, choice, undefined, offsetSec);
+    return choice;
   });
   ipcMain.handle("summarize", (_e, id: number, model?: string) => summarizeMeeting(id, model));
   ipcMain.handle("setSummaryText", (_e, id: number, markdown: string) => db.setSummaryText(id, markdown));

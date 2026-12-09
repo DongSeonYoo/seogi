@@ -145,6 +145,9 @@ export type LiveProvider = "local" | "qgrid" | "openai";
 /** "chatgpt": the signed-in ChatGPT account's plan (Sign in with ChatGPT), no key. */
 export type SummaryProvider = "chatgpt" | "qgrid" | "openai" | "anthropic";
 
+/** What a caption session actually runs on, resolved once by the main process when it starts. */
+export type LiveChoice = { provider: LiveProvider; model: string };
+
 /** Downloadable on-device transcription models (GGUF via transcribe.cpp). */
 export type LocalDownloadModel = "cohere-2" | "cohere-2-nano";
 
@@ -236,8 +239,8 @@ export type Api = {
   /** Starts a meeting in `folderId` (the folder on screen), or unfiled. */
   /** A new, unrecorded session; resolves to its id. */
   createMeeting(folderId?: number | null): Promise<number>;
-  /** Starts recording a `new` session; false when it is not one. */
-  startMeeting(id: number): Promise<boolean>;
+  /** Starts recording a `new` session; resolves to its caption choice, or null when it is not one. */
+  startMeeting(id: number): Promise<LiveChoice | null>;
   /** Capture never started: the session goes back to `new`, ready for another try. */
   abortMeeting(id: number): Promise<void>;
   /**
@@ -286,13 +289,12 @@ export type Api = {
   stopMeeting(id: number, recordedSec?: number): Promise<void>;
   /** Ends the capture's caption session; the meeting stays recording. */
   pauseMeeting(id: number): Promise<void>;
-  /** Records on into a finished meeting; resolves to where its audio continues, or null. */
-  continueMeeting(id: number): Promise<number | null>;
-  /** A new caption session (the session's model now) whose times start at `offsetSec`. */
-  resumeMeeting(id: number, offsetSec: number): Promise<boolean>;
-  /** Live captions for the settings test under LIVE_TEST_ID; nothing is saved. */
-  /** `model` overrides the saved live model. */
-  startLiveTest(model?: Settings["live"]): Promise<number>;
+  /** Records on into a finished meeting; resolves to where its audio continues and its caption choice, or null. */
+  continueMeeting(id: number): Promise<{ offsetSec: number; live: LiveChoice } | null>;
+  /** A new caption session (the session's model now) whose times start at `offsetSec`; null when refused. */
+  resumeMeeting(id: number, offsetSec: number): Promise<LiveChoice | null>;
+  /** Live captions for the settings test under LIVE_TEST_ID with `live`; nothing is saved. */
+  startLiveTest(live: LiveChoice): Promise<number>;
   stopLiveTest(token: number): Promise<void>;
   liveView(id: number): Promise<LiveView | null>;
   /** Writes the summary with `model` (of the summary provider) or the one in Settings. */
