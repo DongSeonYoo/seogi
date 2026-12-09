@@ -140,7 +140,7 @@ export function SettingsView() {
           {s && section === "general" && <General s={s} patch={patch} />}
           {s && section === "models" && <Models s={s} patch={patch} setS={setS} />}
           {s && section === "qgrid" && <QgridSection s={s} patch={patch} />}
-          {s && section === "transcription" && <Transcription s={s} patch={patch} />}
+          {s && section === "transcription" && <Group><TranscriptionTest s={s} /></Group>}
           {s && section === "recording" && <RecordingSection s={s} patch={patch} recording={recording} />}
           {section === "storage" && <Storage />}
           {section === "about" && <About />}
@@ -600,7 +600,16 @@ function Models({ s, patch, setS }: SectionProps & { setS: (s: Settings) => void
         value={s.live}
         onChange={(v) => patch({ live: { provider: v.provider as LiveProvider, model: v.model } })}
         reloadKey={reloadKey}
-      />
+      >
+        <Row label={t("settings.meetingLanguage")} description={t("settings.meetingLanguageDesc")} htmlFor="language">
+          <Select id="language" value={s.language} onChange={(e) => patch({ language: e.target.value })}>
+            <option value="ko">한국어</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="auto">{t("settings.detect")}</option>
+          </Select>
+        </Row>
+      </ModelGroup>
       <ModelGroup
         role="summary"
         title={t("settings.summaryTitle")}
@@ -612,6 +621,18 @@ function Models({ s, patch, setS }: SectionProps & { setS: (s: Settings) => void
         reloadKey={reloadKey}
       />
       {s.summary.provider === "chatgpt" && <ChatGPTAccount s={s} setS={setS} />}
+      <Group title={t("settings.glossary")}>
+        <Row stack label={t("settings.glossary")} htmlFor="glossary" description={t("settings.glossaryDesc")}>
+          <CommitInput
+            id="glossary"
+            multiline
+            rows={4}
+            value={s.glossary}
+            placeholder={t("settings.glossaryPlaceholder")}
+            onCommit={(glossary) => patch({ glossary })}
+          />
+        </Row>
+      </Group>
 
       <Group title={t("settings.apiKeys")}>
         <KeyRow name="openai" label="OpenAI" placeholder="sk-…" stored={s.hasKey.openai} onChange={setS} />
@@ -717,38 +738,6 @@ function ConnectionTest({ role, disabled }: { role: ConnectionRole; disabled?: b
         </p>
       )}
     </div>
-  );
-}
-
-function Transcription({ s, patch }: SectionProps) {
-  const t = useT();
-  return (
-    <Group>
-      <Row label={t("settings.meetingLanguage")} description={t("settings.meetingLanguageDesc")} htmlFor="language">
-        <Select id="language" value={s.language} onChange={(e) => patch({ language: e.target.value })}>
-          <option value="ko">한국어</option>
-          <option value="en">English</option>
-          <option value="ja">日本語</option>
-          <option value="auto">{t("settings.detect")}</option>
-        </Select>
-      </Row>
-      <Row
-        stack
-        label={t("settings.glossary")}
-        htmlFor="glossary"
-        description={t("settings.glossaryDesc")}
-      >
-        <CommitInput
-          id="glossary"
-          multiline
-          rows={4}
-          value={s.glossary}
-          placeholder={t("settings.glossaryPlaceholder")}
-          onCommit={(glossary) => patch({ glossary })}
-        />
-      </Row>
-      <TranscriptionTest s={s} />
-    </Group>
   );
 }
 
@@ -865,8 +854,9 @@ function formatBytes(n: number) {
 }
 
 /**
- * Speak-and-see test for any live caption model the provider offers, streamed as in a meeting.
- * The saved model is preselected; nothing is saved.
+ * Speak-and-see test for any live caption model Seogi's own provider offers, streamed as in a
+ * meeting. The saved model is preselected; a model still to download can be downloaded here.
+ * Nothing is saved.
  */
 function TranscriptionTest({ s }: { s: Settings }) {
   const t = useT();
@@ -948,30 +938,33 @@ function TranscriptionTest({ s }: { s: Settings }) {
 
   const text = view?.lines.map((l) => l.text).join(" ") ?? "";
   return (
-    <Row label={t("settings.transcribeTest")} description={t("settings.transcribeTestDesc")} stack>
-      <div className="live-test">
-        <div className="live-test__bar">
-          <Select aria-label={t("settings.transcribeTestModel")} value={model} disabled={running} onChange={(e) => setModel(e.target.value)}>
-            {/* The saved model stays selectable while the list loads or if it no longer lists it. */}
-            {!models.some((m) => m.id === s.live.model) && <option value={s.live.model}>{s.live.model}</option>}
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.id}
-              </option>
-            ))}
-          </Select>
-          <Button icon={running ? <Square aria-hidden /> : <Mic aria-hidden />} onClick={running ? stop : start}>
-            {running ? t("settings.liveTestStop") : t("settings.transcribeTestStart")}
-          </Button>
+    <>
+      <Row label={t("settings.transcribeTest")} description={t("settings.transcribeTestDesc")} stack>
+        <div className="live-test">
+          <div className="live-test__bar">
+            <Select aria-label={t("settings.transcribeTestModel")} value={model} disabled={running} onChange={(e) => setModel(e.target.value)}>
+              {/* The saved model stays selectable while the list loads or if it no longer lists it. */}
+              {!models.some((m) => m.id === s.live.model) && <option value={s.live.model}>{MODEL_NAME[s.live.model] ?? s.live.model}</option>}
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {MODEL_NAME[m.id] ?? m.id}
+                </option>
+              ))}
+            </Select>
+            <Button icon={running ? <Square aria-hidden /> : <Mic aria-hidden />} onClick={running ? stop : start}>
+              {running ? t("settings.liveTestStop") : t("settings.transcribeTestStart")}
+            </Button>
+          </div>
+          {(running || view) && <Column text={text} waiting={running} error={view?.error ?? null} />}
+          {error && (
+            <p className="connection__result" data-tone="error" role="alert">
+              {error}
+            </p>
+          )}
         </div>
-        {(running || view) && <Column text={text} waiting={running} error={view?.error ?? null} />}
-        {error && (
-          <p className="connection__result" data-tone="error" role="alert">
-            {error}
-          </p>
-        )}
-      </div>
-    </Row>
+      </Row>
+      {s.live.provider === "local" && isLocalDownloadModel(model) && <LocalModelDownload key={model} model={model} />}
+    </>
   );
 }
 
