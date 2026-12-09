@@ -2,23 +2,8 @@ import { app, nativeTheme, safeStorage } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { translator } from "../shared/i18n";
-import { DEFAULT_MODELS, type KeyName, type Settings, type StoredSettings } from "../shared/types";
-
-const DEFAULTS: StoredSettings = {
-  locale: "en",
-  theme: "system",
-  style: "seogi",
-  depth: 50,
-  // The custom connection: off until the user enters a server.
-  qgridUrl: "",
-  // On this Mac: works with no account or key (macOS 26).
-  live: { provider: "local", model: DEFAULT_MODELS.live.local },
-  // The signed-in ChatGPT plan: no key; until signed in, summaries ask for it.
-  summary: { provider: "chatgpt", model: DEFAULT_MODELS.summary.chatgpt },
-  language: "ko",
-  glossary: "",
-  recording: { micDeviceId: "", systemAudio: true },
-};
+import { migrateSettings } from "../shared/settings";
+import type { KeyName, Settings, StoredSettings } from "../shared/types";
 
 export type SettingsStore = Awaited<ReturnType<typeof openSettings>>;
 
@@ -27,21 +12,10 @@ export async function openSettings(dir: string) {
   const settingsFile = path.join(dir, "settings.json");
   const keysFile = path.join(dir, "keys.bin");
 
-  const { transcription, ...stored }: Partial<StoredSettings> & { transcription?: { provider: "qgrid" | "openai" } } =
-    existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, "utf8")) : {};
-  let settings: StoredSettings = { ...DEFAULTS, ...stored };
-  // Settings from when chunk transcription wrote the record: live captions write it now, and on
-  // qgrid that means GPT-Live, the default. Saved once, so a later choice is never overridden.
-  if (transcription) {
-    const provider = stored.live?.provider ?? transcription.provider;
-    settings.live = { provider, model: DEFAULT_MODELS.live[provider] };
-    writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
-  }
-  // Local Whisper was replaced by Cohere Transcribe 2.
-  if (settings.live.provider === "local" && settings.live.model === "whisper") {
-    settings.live = { provider: "local", model: "cohere-2" };
-    writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
-  }
+  const migrated = migrateSettings(existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, "utf8")) : {});
+  let settings: StoredSettings = migrated.settings;
+  // Saved once, so a later choice is never overridden.
+  if (migrated.changed) writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
   // Not awaited: decrypting asks the keychain, which can show a prompt (after the app's signature
   // changes, for one) and waits for an answer; the window must not wait with it.
   let keys: Partial<Record<KeyName, string>> = {};

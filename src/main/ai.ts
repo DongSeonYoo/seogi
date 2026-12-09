@@ -3,9 +3,11 @@ import { createOpenAI } from "@ai-sdk/openai";
 import qgrid from "@cartanova/qgrid-ai-sdk";
 import { generateText, Output, streamText, transcribe, type LanguageModel } from "ai";
 import { z } from "zod";
-import type { ConnectionResult, ConnectionRole, LiveChoice, SpeakerNames, Summary, Utterance } from "../shared/types";
+import { effectiveSummary } from "../shared/settings";
+import type { ConnectionResult, ConnectionRole, LiveChoice, SpeakerNames, Summary, SummaryChoice, Utterance } from "../shared/types";
 import { glossaryPrompt, glossaryTerms, isPromptEcho, type Transcript } from "./transcription.ts";
 import { transcribeLocalFile } from "./localSpeech.ts";
+import { qgridUp } from "./models.ts";
 import { chatgptFetch } from "./chatgpt.ts";
 import { isCohereModel, transcribeCohereWav } from "./cohere.ts";
 import type { SettingsStore } from "./settings";
@@ -30,7 +32,7 @@ export async function transcribeFile(store: SettingsStore, live: LiveChoice, wav
   const prompt = glossary.trim() && lang !== "auto" ? glossaryPrompt(lang, glossary) : undefined;
   const model =
     live.provider === "qgrid"
-      ? qgrid.transcription(id as Parameters<typeof qgrid.transcription>[0], { serverUrl: s.qgridUrl })
+      ? qgrid.transcription(id as Parameters<typeof qgrid.transcription>[0], { serverUrl: s.qgrid.url })
       : createOpenAI({ apiKey: store.key("openai") }).transcription(id);
   // "auto" leaves language detection to the model.
   const language = lang === "auto" ? {} : { language: lang };
@@ -62,20 +64,25 @@ const SummarySchema = z.object({
 
 const LANGUAGE_NAMES: Record<string, string> = { ko: "Korean", en: "English", ja: "Japanese" };
 
+/** What summaries and translation run on now: qgrid's model only while it is on and reachable. */
+async function summaryChoice(store: SettingsStore): Promise<SummaryChoice> {
+  const s = store.get();
+  return effectiveSummary(s, s.qgrid.summary.on && (await qgridUp(s.qgrid.url)));
+}
+
 /**
  * generateText, except on the ChatGPT plan, which only streams and sets no output limit: the same
  * call through streamText.
  */
-async function generate<T>(store: SettingsStore, options: Parameters<typeof generateText>[0]): Promise<{ output: T; text: string }> {
-  if (store.get().summary.provider !== "chatgpt") return (await generateText(options)) as unknown as { output: T; text: string };
+async function generate<T>(choice: SummaryChoice, options: Parameters<typeof generateText>[0]): Promise<{ output: T; text: string }> {
+  if (choice.provider !== "chatgpt") return (await generateText(options)) as unknown as { output: T; text: string };
   const { maxOutputTokens: _limit, ...rest } = options;
   const r = streamText(rest as Parameters<typeof streamText>[0]);
   return { output: (await r.output) as T, text: await r.text };
 }
 
-function summaryModel(store: SettingsStore, s: ReturnType<SettingsStore["get"]>, model = s.summary.model): LanguageModel {
-  const { provider } = s.summary;
-  if (provider === "qgrid") return qgrid(model as never, { serverUrl: s.qgridUrl });
+function summaryModel(store: SettingsStore, { provider, model }: SummaryChoice): LanguageModel {
+  if (provider === "qgrid") return qgrid(model as never, { serverUrl: store.get().qgrid.url });
   if (provider === "chatgpt") return createOpenAI({ apiKey: "chatgpt-plan", fetch: chatgptFetch(store) }).responses(model);
   if (provider === "openai") return createOpenAI({ apiKey: store.key("openai") })(model);
   return createAnthropic({ apiKey: store.key("anthropic") })(model);
@@ -83,17 +90,20 @@ function summaryModel(store: SettingsStore, s: ReturnType<SettingsStore["get"]>,
 
 /**
  * `glossary` is the meeting's: its own, or the shared one from Settings. `model` picks another
- * model of the summary provider; the saved effort applies only to the saved model.
+ * model of the summary provider; the saved effort applies only to the saved model. A picked model
+ * of the other side (qgrid ids name their vendor, "openai/…") is ignored: qgrid came or went.
  */
 export async function summarize(
   store: SettingsStore,
   transcript: Utterance[],
   glossary = store.get().glossary,
-  model = store.get().summary.model,
+  model?: string,
   names: SpeakerNames = {},
 ): Promise<Summary> {
   const s = store.get();
-  const languageModel = summaryModel(store, s, model);
+  const choice = await summaryChoice(store);
+  const picked = model && model.includes("/") === (choice.provider === "qgrid") ? model : choice.model;
+  const languageModel = summaryModel(store, { provider: choice.provider, model: picked });
   const instructions = [
     LANGUAGE_NAMES[s.language] ? `Write every field in ${LANGUAGE_NAMES[s.language]}.`
       : "Use the language of the meeting throughout the notes.",
@@ -107,10 +117,10 @@ export async function summarize(
   };
   const budget = SUMMARY_INPUT - Math.max(Buffer.byteLength(prompts.transcript), Buffer.byteLength(prompts.merge));
   return summarizeParts(transcript, budget, async (stage, prompt) => {
-    const { output } = await generate<CitedNotes>(store, {
+    const { output } = await generate<CitedNotes>(choice, {
       model: languageModel,
-      ...(s.summary.provider === "qgrid" && model === s.summary.model && s.summary.effort &&
-        { providerOptions: { qgrid: { effort: s.summary.effort } } }),
+      ...(choice.provider === "qgrid" && picked === choice.model && choice.effort &&
+        { providerOptions: { qgrid: { effort: choice.effort } } }),
       output: Output.object({ schema: SummarySchema }), system: prompts[stage], prompt,
       maxOutputTokens: SUMMARY_OUTPUT, maxRetries: 2,
     });
@@ -124,10 +134,10 @@ const TranslationSchema = z.object({ lines: z.array(z.string()) });
 
 /** `lines` in `lang`, in order; `before` are the lines just before them, for context only. */
 export async function translateLines(store: SettingsStore, lines: string[], before: string[], lang: string, glossary: string): Promise<string[]> {
-  const s = store.get();
-  const qgridModel = s.summary.provider === "qgrid";
-  const { output } = await generate<{ lines: string[] }>(store, {
-    model: summaryModel(store, s, qgridModel ? TRANSLATE_MODEL : s.summary.model),
+  const choice = await summaryChoice(store);
+  const qgridModel = choice.provider === "qgrid";
+  const { output } = await generate<{ lines: string[] }>(choice, {
+    model: summaryModel(store, qgridModel ? { provider: "qgrid", model: TRANSLATE_MODEL } : choice),
     ...(qgridModel && { providerOptions: { qgrid: { effort: "none", serviceTier: "fast" } } }),
     output: Output.object({ schema: TranslationSchema }),
     system: [
@@ -142,11 +152,16 @@ export async function translateLines(store: SettingsStore, lines: string[], befo
   return output.lines;
 }
 
-/** One cheap real request through the configured provider, so a bad key or model shows up now. */
+/**
+ * One cheap real request, so a bad key or model shows up now: "summary" tests Seogi's own summary
+ * model, "qgrid" qgrid's, whichever is in use.
+ */
 export async function testConnection(store: SettingsStore, role: ConnectionRole): Promise<ConnectionResult> {
   const started = Date.now();
   try {
-    if (role === "summary") await generate(store, { model: summaryModel(store, store.get()), prompt: "Reply with OK.", maxRetries: 0 });
+    const s = store.get();
+    const choice: SummaryChoice = role === "qgrid" ? { provider: "qgrid", model: s.qgrid.summary.model } : s.summary;
+    await generate(choice, { model: summaryModel(store, choice), prompt: "Reply with OK.", maxRetries: 0 });
     return { ok: true, ms: Date.now() - started };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };

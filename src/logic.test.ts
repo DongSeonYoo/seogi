@@ -471,7 +471,7 @@ test("meeting date formatters keep the locale and date style of each field", asy
 
 test("listModels maps qgrid's catalog per role and filters OpenAI's list by task", async () => {
   const { listModels } = await import("./main/models.ts");
-  const store = { get: () => ({ qgridUrl: "http://q", locale: "en" }), key: () => "sk-test" } as never;
+  const store = { get: () => ({ qgrid: { url: "http://q" }, locale: "en" }), key: () => "sk-test" } as never;
   const catalog = {
     text: [{ id: "openai/gpt-6-luna", available: true, pricing: { input: 0.1, output: 0.5, cachedInput: 0.01 }, efforts: ["low", "high"] }],
     transcription: [{ id: "openai/gpt-transcribe", available: true, usdPerMinute: 0.0045, prompt: true, liveDraft: false }],
@@ -1093,7 +1093,7 @@ test("wavToFloat32 round-trips toWav samples and rejects non-WAV buffers", async
 
 test("local models list Cohere Transcribe 2 (2B and Nano) alongside Apple", async () => {
   const { listModels } = await import("./main/models.ts");
-  const store = { get: () => ({ qgridUrl: "", locale: "en" }), key: () => "" } as never;
+  const store = { get: () => ({ qgrid: { url: "" }, locale: "en" }), key: () => "" } as never;
   const r = await listModels(store, "live", "local");
   assert.ok(r.ok);
   assert.deepEqual(r.models.map((m) => m.id), ["cohere-2", "cohere-2-nano", "apple"]);
@@ -1132,4 +1132,62 @@ test("openCohereStream cuts stretches at pauses, tightens bounds by word timesta
   const [first, second] = events as Extract<import("./shared/types.ts").LiveEvent, { type: "segment" }>[];
   assert.ok(Math.abs(first.startSec - 1.2) < 1e-9 && Math.abs(first.endSec - 2.6) < 1e-9);
   assert.ok(Math.abs(second.startSec - 3.8) < 1e-9 && Math.abs(second.endSec - 4.1) < 1e-9);
+});
+
+test("settings that handed captions and summaries to qgrid become a qgrid overlay over Seogi's defaults, once", async () => {
+  const { migrateSettings } = await import("./shared/settings.ts");
+  const stored = {
+    locale: "ko" as const,
+    qgridUrl: "http://localhost:8080",
+    live: { provider: "qgrid" as const, model: "openai/gpt-live-transcribe" },
+    summary: { provider: "qgrid" as const, model: "openai/gpt-6-luna", effort: "low" },
+  };
+  const { settings, changed } = migrateSettings(stored);
+  assert.ok(changed);
+  assert.equal("qgridUrl" in settings, false);
+  assert.equal(settings.locale, "ko");
+  assert.deepEqual(settings.qgrid, {
+    url: "http://localhost:8080",
+    live: { on: true, model: "openai/gpt-live-transcribe" },
+    summary: { on: true, model: "openai/gpt-6-luna", effort: "low" },
+  });
+  assert.deepEqual(settings.live, { provider: "local", model: "cohere-2-nano" });
+  assert.deepEqual(settings.summary, { provider: "chatgpt", model: "gpt-6.2-sol" });
+  assert.deepEqual(migrateSettings(settings), { settings, changed: false });
+  // An explicit choice of Apple's transcriber is kept; a role not handed to qgrid stays off there.
+  const own = migrateSettings({ qgridUrl: "", live: { provider: "local", model: "apple" } }).settings;
+  assert.deepEqual(own.live, { provider: "local", model: "apple" });
+  assert.deepEqual(own.qgrid.live, { on: false, model: "openai/gpt-live-transcribe" });
+});
+
+test("qgrid takes a role only while it is set up, on and reachable; otherwise Seogi's own choice runs", async () => {
+  const { effectiveLive, effectiveSummary, migrateSettings } = await import("./shared/settings.ts");
+  const { settings } = migrateSettings({
+    qgridUrl: "http://q",
+    live: { provider: "qgrid", model: "openai/gpt-live-1" },
+    summary: { provider: "qgrid", model: "openai/gpt-6-luna", effort: "high" },
+  });
+  assert.deepEqual(effectiveLive(settings, true), { provider: "qgrid", model: "openai/gpt-live-1" });
+  assert.deepEqual(effectiveSummary(settings, true), { provider: "qgrid", model: "openai/gpt-6-luna", effort: "high" });
+  // Down: Seogi's own choices, as in AI Models.
+  assert.deepEqual(effectiveLive(settings, false), { provider: "local", model: "cohere-2-nano" });
+  assert.deepEqual(effectiveSummary(settings, false), { provider: "chatgpt", model: "gpt-6.2-sol" });
+  // Off, or no address: reachability does not matter.
+  const off = { ...settings, qgrid: { ...settings.qgrid, live: { ...settings.qgrid.live, on: false } } };
+  assert.deepEqual(effectiveLive(off, true), { provider: "local", model: "cohere-2-nano" });
+  const noUrl = { ...settings, qgrid: { ...settings.qgrid, url: " " } };
+  assert.equal(effectiveSummary(noUrl, true).provider, "chatgpt");
+});
+
+test("a session's own caption model is used only when it belongs to the provider in use", async () => {
+  const { effectiveLive, migrateSettings } = await import("./shared/settings.ts");
+  const { settings } = migrateSettings({ qgridUrl: "http://q", live: { provider: "qgrid", model: "openai/gpt-live-transcribe" } });
+  // Picked while qgrid was up; qgrid is down now, so the local default runs instead.
+  assert.deepEqual(effectiveLive(settings, false, "openai/gpt-live-1"), { provider: "local", model: "cohere-2-nano" });
+  assert.deepEqual(effectiveLive(settings, true, "openai/gpt-live-1"), { provider: "qgrid", model: "openai/gpt-live-1" });
+  // A local pick does not run on qgrid; an old Whisper pick is Cohere Transcribe 2.
+  assert.deepEqual(effectiveLive(settings, true, "apple"), { provider: "qgrid", model: "openai/gpt-live-transcribe" });
+  assert.deepEqual(effectiveLive(settings, false, "whisper"), { provider: "local", model: "cohere-2" });
+  const openai = { ...settings, live: { provider: "openai" as const, model: "gpt-live-transcribe" } };
+  assert.deepEqual(effectiveLive(openai, false, "cohere-2"), { provider: "openai", model: "gpt-live-transcribe" });
 });

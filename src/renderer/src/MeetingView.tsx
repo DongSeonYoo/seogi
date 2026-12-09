@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { GPT_LIVE_MODEL, MODEL_NAME, type LiveView, type Track, type MeetingDetail, type ModelOption, type Settings, type SpeakerNames, type Utterance } from "../../shared/types";
 import { clock, shownNames, speakerKey, speakerName } from "../../shared/summary";
 import { joinSplitSentences } from "../../shared/transcript";
+import { effectiveLive, effectiveSummary } from "../../shared/settings";
 import { matchRanges } from "../../shared/search";
 import { duration, fullDate, groupUtterances, insertDrafts } from "./format";
 import { useI18n, useT } from "./i18n";
@@ -351,26 +352,30 @@ export function MeetingView({
 const SESSION_MODEL = new RegExp(`^(${GPT_LIVE_MODEL}|(openai/)?gpt-live-transcribe|apple|cohere-2|cohere-2-nano)$`);
 
 /** While recording runs, the model is fixed and only GPT-Live takes a glossary change at once. */
-/** Whether the summary provider can answer (it also translates): signed in, or its key stored. */
-const canAsk = (s: Settings) =>
-  s.summary.provider === "chatgpt" ? !!s.chatgpt : s.summary.provider === "qgrid" || s.hasKey[s.summary.provider];
+/** Whether the summary provider in use can answer (it also translates): signed in, or its key stored. */
+function canAsk(s: Settings, qgridUp: boolean) {
+  const { provider } = effectiveSummary(s, qgridUp);
+  return provider === "chatgpt" ? !!s.chatgpt : provider === "qgrid" || s.hasKey[provider];
+}
 
 function SessionOptions({ meeting: m, running }: { meeting: MeetingDetail; running: boolean }) {
   const t = useT();
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const [settings, setSettings] = useState<{ s: Settings; qgridUp: boolean } | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   useEffect(() => {
-    void window.api.getSettings().then(async (s) => {
-      setSettings(s);
-      const r = await window.api.listModels("live", s.live.provider);
-      // A session picks between the two that suit a meeting: GPT-Live (clean sentences, skips
-      // music) and GPT-Live Transcribe (every word heard). Settings still lists them all.
+    void Promise.all([window.api.getSettings(), window.api.qgridUp()]).then(async ([s, qgridUp]) => {
+      setSettings({ s, qgridUp });
+      const r = await window.api.listModels("live", effectiveLive(s, qgridUp).provider);
+      // A session picks between the models that suit a meeting (on qgrid: GPT-Live, clean
+      // sentences that skip music, and GPT-Live Transcribe, every word heard). Settings lists them all.
       setModels(r.ok ? r.models.filter((x) => x.available && SESSION_MODEL.test(x.id)) : []);
     });
   }, []);
   if (!settings) return null;
-  const saved = settings.live.model;
-  const model = m.liveModel ?? saved;
+  const { s, qgridUp } = settings;
+  // What a recording would run on now; a session model of a provider not in use is not.
+  const saved = effectiveLive(s, qgridUp).model;
+  const model = effectiveLive(s, qgridUp, m.liveModel).model;
   return (
     <div className="session-options">
       {!running && <label className="field-label" htmlFor={`caption-model-${m.id}`}>{t("session.modelShort")}</label>}
@@ -394,7 +399,7 @@ function SessionOptions({ meeting: m, running }: { meeting: MeetingDetail; runni
         title={running && model !== GPT_LIVE_MODEL ? t("session.glossaryLocked") : undefined}
         aria-label={t("session.glossary")}
         value={m.glossary}
-        placeholder={settings.glossary.trim() ? t("session.glossaryShared", { glossary: settings.glossary }) : t("session.glossaryEmpty")}
+        placeholder={s.glossary.trim() ? t("session.glossaryShared", { glossary: s.glossary }) : t("session.glossaryEmpty")}
         onCommit={(glossary) => void window.api.setSessionOptions(m.id, { glossary })}
       />
       <label className="field-label" htmlFor={`translate-${m.id}`}>{t("session.translateShort")}</label>
@@ -409,7 +414,7 @@ function SessionOptions({ meeting: m, running }: { meeting: MeetingDetail; runni
         <option value="ko" lang="ko">한국어</option>
         <option value="en" lang="en">English</option>
       </Select>
-      {m.translateTo && !canAsk(settings) && <p className="session-options__note">{t("session.translateNeeds")}</p>}
+      {m.translateTo && !canAsk(s, qgridUp) && <p className="session-options__note">{t("session.translateNeeds")}</p>}
     </div>
   );
 }
@@ -1278,9 +1283,10 @@ function SummaryView({ meeting: m, pane, onTime }: { meeting: MeetingDetail; pan
   const [models, setModels] = useState<ModelOption[]>([]);
   const [saved, setSaved] = useState<string | null>(null);
   useEffect(() => {
-    void window.api.getSettings().then(async (s) => {
-      setSaved(s.summary.model);
-      const r = await window.api.listModels("summary", s.summary.provider);
+    void Promise.all([window.api.getSettings(), window.api.qgridUp()]).then(async ([s, qgridUp]) => {
+      const choice = effectiveSummary(s, qgridUp);
+      setSaved(choice.model);
+      const r = await window.api.listModels("summary", choice.provider);
       setModels(r.ok ? r.models.filter((x) => x.available) : []);
     });
   }, []);

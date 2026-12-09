@@ -35,7 +35,8 @@ import { openLocalStream } from "./localSpeech";
 import { signInChatGPT, signOutChatGPT } from "./chatgpt";
 import { cohereReady, downloadCohere, isCohereModel, openCohereStream, setCohereDir, stopCohere } from "./cohere";
 import { appMenu } from "./menu";
-import { listModels } from "./models";
+import { listModels, qgridUp } from "./models";
+import { effectiveLive } from "../shared/settings";
 import { openSettings } from "./settings";
 import { CHUNK_FILE, ChunkIndex, playbackResponse } from "./playback";
 import { SAMPLE_RATE, toFloat32, toWav } from "./wav";
@@ -379,7 +380,7 @@ app.whenReady().then(async () => {
             : openLocalStream(s.language, glossaryTerms(glossary), onEvent)
           : openLiveStream(
               provider === "qgrid"
-                ? { provider: "qgrid", url: s.qgridUrl, model, language, prompt, t: tr() }
+                ? { provider: "qgrid", url: s.qgrid.url, model, language, prompt, t: tr() }
                 : { provider: "openai", apiKey: settings.key("openai"), model, language, prompt, t: tr() },
               onEvent,
             ),
@@ -405,13 +406,14 @@ app.whenReady().then(async () => {
     return (id !== LIVE_TEST_ID && db.sessionOptions(id).glossary) || settings.get().glossary;
   }
   /**
-   * What a recording of `id` runs on: its own model, or the one in Settings. Resolved once, before
-   * the session starts, and returned to the renderer, which runs GPT-Live itself.
+   * What a recording of `id` runs on: qgrid's model while qgrid is on and reachable, else Seogi's
+   * own, or the session's own model when it fits. Resolved once, before the session starts, and
+   * returned to the renderer, which runs GPT-Live itself. With qgrid off, nothing is asked.
    */
   async function liveChoice(id: number): Promise<LiveChoice> {
     const s = settings.get();
-    const model = db.sessionOptions(id).liveModel || s.live.model;
-    return { provider: s.live.provider, model: model === "whisper" ? "cohere-2" : model };
+    const up = s.qgrid.live.on && (await qgridUp(s.qgrid.url));
+    return effectiveLive(s, up, db.sessionOptions(id).liveModel);
   }
 
   /** Audio is kept for playback only; the transcript comes from the live captions. */
@@ -670,7 +672,7 @@ app.whenReady().then(async () => {
     const entry = sessionFor(meetingId, token);
     if (!entry || entry.stopping) return { ok: false, error: tr()("error.nothingTranscribed") };
     try {
-      const res = await fetch(`${settings.get().qgridUrl.replace(/\/$/, "")}/api/qgrid/liveCall`, {
+      const res = await fetch(`${settings.get().qgrid.url.trim().replace(/\/$/, "")}/api/qgrid/liveCall`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -815,6 +817,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("testConnection", async (_e, role: ConnectionRole) => (await loadAI()).testConnection(settings, role));
   ipcMain.handle("listModels", (_e, role: ModelRole, provider: string) => listModels(settings, role, provider));
+  ipcMain.handle("qgridUp", (_e, fresh?: boolean) => qgridUp(settings.get().qgrid.url, fresh));
   // Downloadable local models (Cohere Transcribe 2 / Nano): readiness and progress (local-model-progress).
   ipcMain.handle("localModelReady", (_e, model: LocalDownloadModel) => isCohereModel(model) && cohereReady(model));
   ipcMain.handle("downloadLocalModel", (_e, model: LocalDownloadModel) =>

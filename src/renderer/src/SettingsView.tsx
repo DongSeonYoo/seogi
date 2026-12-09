@@ -13,6 +13,7 @@ import {
   type ModelList,
   type ModelOption,
   type ModelRole,
+  type QgridSettings,
   type Settings,
   type StorageInfo,
   type StoredSettings,
@@ -284,6 +285,7 @@ function ModelGroup({
   onChange,
   test,
   reloadKey,
+  disabled = false,
   children,
 }: {
   role: ModelRole;
@@ -295,14 +297,16 @@ function ModelGroup({
   test?: ConnectionRole;
   /** Changes when something the list depends on changes (qgrid URL, stored keys). */
   reloadKey: string;
+  /** Shown as stored but not changeable (qgrid not reachable, or the role is off); no list is fetched. */
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   const t = useT();
   const [list, setList] = useState<ModelList | null>(null);
   useEffect(() => {
     setList(null);
-    void window.api.listModels(role, value.provider).then(setList);
-  }, [role, value.provider, reloadKey]);
+    if (!disabled) void window.api.listModels(role, value.provider).then(setList);
+  }, [role, value.provider, reloadKey, disabled]);
 
   const models = list?.ok ? list.models : [];
   const selected = models.find((m) => m.id === value.model);
@@ -315,6 +319,7 @@ function ModelGroup({
         <Select
           id={`${role}-provider`}
           value={value.provider}
+          disabled={disabled}
           onChange={(e) => {
             const provider = e.target.value;
             onChange({ provider, model: DEFAULT_MODELS[role][provider as keyof (typeof DEFAULT_MODELS)[typeof role]] });
@@ -322,7 +327,7 @@ function ModelGroup({
         >
           {providers.map((p) => (
             <option key={p} value={p}>
-              {p === "local" ? t("settings.localProvider") : p === "chatgpt" ? t("settings.chatgptProvider") : p === "qgrid" ? t("settings.qgrid") : t("settings.apiKeyProvider", { name: PROVIDER_NAME[p] })}
+              {p === "local" ? t("settings.localProvider") : p === "chatgpt" ? t("settings.chatgptProvider") : t("settings.apiKeyProvider", { name: PROVIDER_NAME[p] })}
             </option>
           ))}
         </Select>
@@ -331,14 +336,20 @@ function ModelGroup({
         label={t("settings.model")}
         htmlFor={id}
         description={
-          list === null
+          disabled
+            ? undefined
+            : list === null
             ? t("settings.modelsLoading")
             : !list.ok
               ? t("settings.modelsFailed", { error: list.error })
               : selected?.detail ?? (known ? undefined : t("settings.modelUnknown"))
         }
       >
-        {list?.ok ? (
+        {disabled ? (
+          <Select id={id} value={value.model} disabled>
+            <option value={value.model}>{MODEL_NAME[value.model] ?? value.model}</option>
+          </Select>
+        ) : list?.ok ? (
           <Select id={id} value={value.model} onChange={(e) => onChange({ ...value, model: e.target.value, effort: undefined })}>
             {!selected && <option value={value.model}>{value.model}</option>}
             {Object.entries(Object.groupBy(models, (m) => m.id.split("/")[0])).map(([group, items]) => (
@@ -356,7 +367,14 @@ function ModelGroup({
         )}
       </Row>
       {value.provider === "local" && isLocalDownloadModel(value.model) && <LocalModelDownload key={value.model} model={value.model} />}
-      {!!selected?.efforts?.length && (
+      {disabled && value.effort && (
+        <Row label={t("settings.effort")} description={t("settings.effortDesc")} htmlFor={`${role}-effort`}>
+          <Select id={`${role}-effort`} value={value.effort} disabled>
+            <option value={value.effort}>{value.effort in EFFORT_LABEL ? t(EFFORT_LABEL[value.effort]) : value.effort}</option>
+          </Select>
+        </Row>
+      )}
+      {!disabled && !!selected?.efforts?.length && (
         <Row label={t("settings.effort")} description={t("settings.effortDesc")} htmlFor={`${role}-effort`}>
           <Select
             id={`${role}-effort`}
@@ -374,7 +392,7 @@ function ModelGroup({
       )}
       {test && (
         <Row label={t("settings.test")} description={t("settings.testDesc")}>
-          <ConnectionTest role={test} />
+          <ConnectionTest role={test} disabled={disabled} />
         </Row>
       )}
       {children}
@@ -440,44 +458,54 @@ function LocalModelDownload({ model }: { model: LocalDownloadModel }) {
   );
 }
 
-/** A role handed to qgrid: said here, set in the qgrid tab. */
-function ViaQgrid({ title, model }: { title: string; model: string }) {
-  const t = useT();
-  return (
-    <Group title={title}>
-      <Row label={t("settings.provider")} description={t("settings.viaQgrid")}>
-        <span className="tnum">{t("settings.qgrid")} · {model}</span>
-      </Row>
-    </Group>
-  );
-}
-
 /**
- * Everything qgrid adds, in one place: its server, and handing live captions or summaries and
- * translation to it. Off, Seogi works without it (this Mac, ChatGPT, or API keys).
+ * qgrid, an optional server, in one place: its address and whether it answers, and handing live
+ * captions or summaries and translation to it. A role handed over runs there only while qgrid is
+ * reachable; otherwise Seogi uses its own choice from the AI Models tab, and nothing here can change.
  */
 function QgridSection({ s, patch }: SectionProps) {
   const t = useT();
-  const [status, setStatus] = useState<ModelList | null>(null);
+  const url = s.qgrid.url.trim();
+  // A fresh check whenever the address changes or the user asks; the catalog gives the count or the error.
+  const [checks, setChecks] = useState(0);
+  const [status, setStatus] = useState<{ up: boolean; list: ModelList } | null>(null);
   useEffect(() => {
     setStatus(null);
-    if (s.qgridUrl.trim()) void window.api.listModels("summary", "qgrid").then(setStatus);
-  }, [s.qgridUrl]);
-  const reloadKey = s.qgridUrl;
-  const live = s.live.provider === "qgrid";
-  const summary = s.summary.provider === "qgrid";
+    if (!url) return;
+    let current = true;
+    void (async () => {
+      const up = await window.api.qgridUp(true);
+      const list = await window.api.listModels("summary", "qgrid");
+      if (current) setStatus({ up, list });
+    })();
+    return () => void (current = false);
+  }, [url, checks]);
+  const up = !!status?.up;
+  const checking = !!url && status === null;
+  const reloadKey = `${url}|${checks}`;
+  const update = (part: Partial<QgridSettings>) => patch({ qgrid: { ...s.qgrid, ...part } });
   return (
     <>
       <p className="settings-group__note">{t("settings.qgridIntro")}</p>
       <Group title={t("settings.qgridServer")}>
         <Row label={t("settings.qgridUrl")} description={t("settings.qgridUrlDesc")} htmlFor="qgrid-url">
-          <CommitInput id="qgrid-url" value={s.qgridUrl} onCommit={(qgridUrl) => patch({ qgridUrl })} />
+          <CommitInput id="qgrid-url" value={s.qgrid.url} onCommit={(value) => update({ url: value.trim() })} />
         </Row>
         <Row
           label={t("settings.qgridStatus")}
-          description={!s.qgridUrl.trim() ? t("settings.qgridNone") : status === null ? t("settings.modelsLoading") : status.ok ? t("settings.qgridOk", { n: status.models.length }) : t("settings.qgridDown", { error: status.error })}
+          description={
+            !url
+              ? t("settings.qgridNone")
+              : !status
+                ? t("settings.qgridChecking")
+                : up && status.list.ok
+                  ? t("settings.qgridOk", { n: status.list.models.length })
+                  : t("settings.qgridDown", { error: status.list.ok ? t("settings.qgridNoAnswer") : status.list.error })
+          }
         >
-          {null}
+          <Button state={checking ? "loading" : undefined} disabled={!url || checking} onClick={() => setChecks((n) => n + 1)}>
+            {t("settings.qgridCheck")}
+          </Button>
         </Row>
       </Group>
       <Group title={t("settings.liveTitle")}>
@@ -485,44 +513,44 @@ function QgridSection({ s, patch }: SectionProps) {
           <Switch
             id="qgrid-live"
             label={t("settings.qgridLive")}
-            checked={live}
-            onChange={(on) => patch({ live: on ? { provider: "qgrid", model: DEFAULT_MODELS.live.qgrid } : { provider: "local", model: DEFAULT_MODELS.live.local } })}
+            checked={s.qgrid.live.on}
+            disabled={!up}
+            onChange={(on) => update({ live: { ...s.qgrid.live, on } })}
           />
         </Row>
       </Group>
-      {live && (
-        <ModelGroup
-          role="live"
-          title={t("settings.qgridLiveModel")}
-          description=""
-          providers={["qgrid"]}
-          value={s.live}
-          onChange={(v) => patch({ live: { provider: "qgrid", model: v.model } })}
-          reloadKey={reloadKey}
-        />
-      )}
+      <ModelGroup
+        role="live"
+        title={t("settings.qgridLiveModel")}
+        description=""
+        providers={["qgrid"]}
+        value={{ provider: "qgrid", model: s.qgrid.live.model }}
+        onChange={(v) => update({ live: { ...s.qgrid.live, model: v.model } })}
+        reloadKey={reloadKey}
+        disabled={!up || !s.qgrid.live.on}
+      />
       <Group title={t("settings.summaryTitle")}>
         <Row label={t("settings.qgridSummary")} description={t("settings.qgridSummaryDesc")} htmlFor="qgrid-summary">
           <Switch
             id="qgrid-summary"
             label={t("settings.qgridSummary")}
-            checked={summary}
-            onChange={(on) => patch({ summary: on ? { provider: "qgrid", model: DEFAULT_MODELS.summary.qgrid } : { provider: "chatgpt", model: DEFAULT_MODELS.summary.chatgpt } })}
+            checked={s.qgrid.summary.on}
+            disabled={!up}
+            onChange={(on) => update({ summary: { ...s.qgrid.summary, on } })}
           />
         </Row>
       </Group>
-      {summary && (
-        <ModelGroup
-          role="summary"
-          title={t("settings.qgridSummaryModel")}
-          description=""
-          providers={["qgrid"]}
-          value={s.summary}
-          onChange={(v) => patch({ summary: { provider: "qgrid", model: v.model, effort: v.effort } })}
-          test="summary"
-          reloadKey={reloadKey}
-        />
-      )}
+      <ModelGroup
+        role="summary"
+        title={t("settings.qgridSummaryModel")}
+        description=""
+        providers={["qgrid"]}
+        value={{ provider: "qgrid", model: s.qgrid.summary.model, effort: s.qgrid.summary.effort }}
+        onChange={(v) => update({ summary: { on: s.qgrid.summary.on, model: v.model, ...(v.effort && { effort: v.effort }) } })}
+        test="qgrid"
+        reloadKey={reloadKey}
+        disabled={!up || !s.qgrid.summary.on}
+      />
     </>
   );
 }
@@ -561,36 +589,28 @@ function ChatGPTAccount({ s, setS }: { s: Settings; setS: (s: Settings) => void 
 
 function Models({ s, patch, setS }: SectionProps & { setS: (s: Settings) => void }) {
   const t = useT();
-  const reloadKey = `${s.qgridUrl}|${s.hasKey.openai}|${s.hasKey.anthropic}|${s.chatgpt?.email ?? ""}`;
+  const reloadKey = `${s.hasKey.openai}|${s.hasKey.anthropic}|${s.chatgpt?.email ?? ""}`;
   return (
     <>
-      {s.live.provider === "qgrid" ? (
-        <ViaQgrid title={t("settings.liveTitle")} model={s.live.model} />
-      ) : (
-        <ModelGroup
-          role="live"
-          title={t("settings.liveTitle")}
-          description={t("settings.liveDesc")}
-          providers={["local", "openai"]}
-          value={s.live}
-          onChange={(v) => patch({ live: { provider: v.provider as LiveProvider, model: v.model } })}
-          reloadKey={reloadKey}
-        />
-      )}
-      {s.summary.provider === "qgrid" ? (
-        <ViaQgrid title={t("settings.summaryTitle")} model={s.summary.model} />
-      ) : (
-        <ModelGroup
-          role="summary"
-          title={t("settings.summaryTitle")}
-          description={t("settings.summaryDesc")}
-          providers={["chatgpt", "openai", "anthropic"]}
-          value={s.summary}
-          onChange={(v) => patch({ summary: { provider: v.provider as SummaryProvider, model: v.model, effort: v.effort } })}
-          test="summary"
-          reloadKey={reloadKey}
-        />
-      )}
+      <ModelGroup
+        role="live"
+        title={t("settings.liveTitle")}
+        description={t("settings.liveDesc")}
+        providers={["local", "openai"]}
+        value={s.live}
+        onChange={(v) => patch({ live: { provider: v.provider as LiveProvider, model: v.model } })}
+        reloadKey={reloadKey}
+      />
+      <ModelGroup
+        role="summary"
+        title={t("settings.summaryTitle")}
+        description={t("settings.summaryDesc")}
+        providers={["chatgpt", "openai", "anthropic"]}
+        value={s.summary}
+        onChange={(v) => patch({ summary: { provider: v.provider as SummaryProvider, model: v.model, effort: v.effort } })}
+        test="summary"
+        reloadKey={reloadKey}
+      />
       {s.summary.provider === "chatgpt" && <ChatGPTAccount s={s} setS={setS} />}
 
       <Group title={t("settings.apiKeys")}>
@@ -669,7 +689,7 @@ function KeyRow({
   );
 }
 
-function ConnectionTest({ role }: { role: ConnectionRole }) {
+function ConnectionTest({ role, disabled }: { role: ConnectionRole; disabled?: boolean }) {
   const t = useT();
   const [state, setState] = useState<"loading" | ConnectionResult | null>(null);
   return (
@@ -677,6 +697,7 @@ function ConnectionTest({ role }: { role: ConnectionRole }) {
       <Button
         icon={<Plug aria-hidden />}
         state={state === "loading" ? "loading" : state === null ? undefined : state.ok ? "success" : "error"}
+        disabled={disabled || state === "loading"}
         onClick={async () => {
           setState("loading");
           setState(await window.api.testConnection(role));
@@ -861,7 +882,7 @@ function TranscriptionTest({ s }: { s: Settings }) {
     void window.api
       .listModels("live", s.live.provider)
       .then((r) => setModels(r.ok ? r.models.filter((m) => m.available) : []));
-  }, [s.live.provider, s.qgridUrl]);
+  }, [s.live.provider]);
   useEffect(() => setModel(s.live.model), [s.live.model]);
   useEffect(() => window.api.onLive((id, v, token) => {
     if (id === LIVE_TEST_ID && token !== undefined && token === viewToken.current) setView(v);

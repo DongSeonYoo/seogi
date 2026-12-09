@@ -13,6 +13,26 @@ type CatalogText = {
 type CatalogSpeech = { id: string; available: boolean; usdPerMinute?: number; prompt: boolean; liveDraft: boolean };
 type Catalog = { text: CatalogText[]; transcription: CatalogSpeech[]; transcriptionStream: CatalogSpeech[] };
 
+/**
+ * qgrid's catalog, fetched with a short timeout and kept a few seconds per server, so whether qgrid
+ * is reachable (qgridUp) and the models it lists come from one answer. `fresh` asks again.
+ */
+const catalogs = new Map<string, { at: number; catalog: Promise<Catalog> }>();
+function qgridCatalog(url: string, fresh = false): Promise<Catalog> {
+  const base = url.trim().replace(/\/$/, "");
+  const hit = catalogs.get(base);
+  if (!fresh && hit && Date.now() - hit.at < 10_000) return hit.catalog;
+  const catalog = getJson<Catalog>(`${base}/api/qgrid/models`, {}, 1500);
+  catalogs.set(base, { at: Date.now(), catalog });
+  return catalog;
+}
+
+/** Whether the qgrid server at `url` answers; no URL is down without a request. */
+export async function qgridUp(url: string, fresh = false): Promise<boolean> {
+  if (!url.trim()) return false;
+  return qgridCatalog(url, fresh).then(() => true, () => false);
+}
+
 /** Whether this Mac can transcribe on its own (seogi-speech): macOS 26 or later. */
 const localSpeechAvailable = () => process.platform === "darwin" && Number(process.getSystemVersion?.().split(".")[0]) >= 26;
 
@@ -55,7 +75,9 @@ export async function listModels(store: SettingsStore, role: ModelRole, provider
       return { ok: true, models: ids.map((id) => ({ id, available: true, detail: t("model.chatgpt") })) };
     }
     if (provider === "qgrid") {
-      const catalog: Catalog = await getJson(`${store.get().qgridUrl.replace(/\/$/, "")}/api/qgrid/models`);
+      const { url } = store.get().qgrid;
+      if (!url.trim()) throw new Error(t("settings.qgridNone"));
+      const catalog = await qgridCatalog(url);
       const models =
         role === "summary"
           ? catalog.text.map((x) => textOption(x, t))
@@ -88,8 +110,8 @@ export async function listModels(store: SettingsStore, role: ModelRole, provider
   }
 }
 
-async function getJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+async function getJson<T>(url: string, headers: Record<string, string> = {}, timeoutMs = 8000): Promise<T> {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`${new URL(url).host} ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return res.json() as Promise<T>;
 }

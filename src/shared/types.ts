@@ -140,13 +140,28 @@ export type LiveView = { lines: LiveLine[]; error: string | null };
 export type Chunk = { meetingId: number; track: Track; startSec: number } & ({ ogg: Uint8Array } | { pcm: Int16Array });
 export const IMPORT_CHUNK_SEC = 30;
 
-/** "local": on this Mac (macOS 26's own transcriber), no account. */
-export type LiveProvider = "local" | "qgrid" | "openai";
-/** "chatgpt": the signed-in ChatGPT account's plan (Sign in with ChatGPT), no key. */
-export type SummaryProvider = "chatgpt" | "qgrid" | "openai" | "anthropic";
+/** Seogi's own live caption providers. "local": on this Mac (Cohere Transcribe 2 or Apple), no account. */
+export type LiveProvider = "local" | "openai";
+/** Seogi's own summary providers. "chatgpt": the signed-in ChatGPT account's plan (Sign in with ChatGPT), no key. */
+export type SummaryProvider = "chatgpt" | "openai" | "anthropic";
 
-/** What a caption session actually runs on, resolved once by the main process when it starts. */
-export type LiveChoice = { provider: LiveProvider; model: string };
+/**
+ * What a caption session actually runs on: Seogi's own choice, or qgrid's while qgrid applies
+ * (see effectiveLive). Resolved once by the main process when the session starts.
+ */
+export type LiveChoice = { provider: LiveProvider | "qgrid"; model: string };
+/** What summaries and translation run on (see effectiveSummary). `effort`: qgrid only. */
+export type SummaryChoice = { provider: SummaryProvider | "qgrid"; model: string; effort?: string };
+
+/**
+ * qgrid, an optional server, as an overlay: a role that is on runs there only while the server is
+ * reachable; otherwise Seogi uses its own choice for that role.
+ */
+export type QgridSettings = {
+  url: string;
+  live: { on: boolean; model: string };
+  summary: { on: boolean; model: string; effort?: string };
+};
 
 /** Downloadable on-device transcription models (GGUF via transcribe.cpp). */
 export type LocalDownloadModel = "cohere-2" | "cohere-2-nano";
@@ -159,7 +174,7 @@ export const MODEL_NAME: Record<string, string> = {
 };
 
 export const DEFAULT_MODELS = {
-  live: { local: "apple", openai: "gpt-live-transcribe", qgrid: "openai/gpt-live-transcribe" },
+  live: { local: "cohere-2-nano", openai: "gpt-live-transcribe", qgrid: "openai/gpt-live-transcribe" },
   summary: { chatgpt: "gpt-6.2-sol", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", qgrid: "openai/gpt-6-luna" },
 } as const;
 
@@ -168,7 +183,8 @@ export type ThemeMode = "system" | "light" | "dark";
 export type AppStyle = "seogi" | "mac";
 /** "chatgpt" holds the signed-in ChatGPT account's tokens (main process only). */
 export type KeyName = "openai" | "anthropic" | "chatgpt";
-export type ConnectionRole = "summary";
+/** "summary": Seogi's own summary model; "qgrid": qgrid's summary model. */
+export type ConnectionRole = "summary" | "qgrid";
 export type ModelRole = "live" | "summary";
 
 /** One choice in a model picker; `detail` is a short price and capability line. */
@@ -182,11 +198,11 @@ export type Settings = {
   style: AppStyle;
   /** Seogi style: how deep its paper is, 0 (pale) to 100 (deep), in both themes. */
   depth: number;
-  qgridUrl: string;
-  /** Live captions: what the meeting record is written from. */
+  /** Live captions: what the meeting record is written from, when qgrid does not take them. */
   live: { provider: LiveProvider; model: string };
-  /** `effort` is a reasoning level the model lists (qgrid only); unset uses the model default. */
+  /** `effort` is a reasoning level the model lists; unset uses the model default. */
   summary: { provider: SummaryProvider; model: string; effort?: string };
+  qgrid: QgridSettings;
   language: string;
   /** Names and terms, comma-separated; steers spelling in transcription and summary. */
   glossary: string;
@@ -323,6 +339,8 @@ export type Api = {
   /** ChatGPT's usage settings in the browser. */
   openChatGPTUsage(): Promise<void>;
   testConnection(role: ConnectionRole): Promise<ConnectionResult>;
+  /** Whether the qgrid server answers (cached for a few seconds; `fresh` checks again). No URL: false. */
+  qgridUp(fresh?: boolean): Promise<boolean>;
   /** The models `provider` offers for `role`, from qgrid's catalog or the provider's model list. */
   listModels(role: ModelRole, provider: string): Promise<ModelList>;
   storageInfo(): Promise<StorageInfo>;

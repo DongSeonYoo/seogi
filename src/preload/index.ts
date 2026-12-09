@@ -68,6 +68,7 @@ const api: Api = {
   setKey: (name, value) => ipcRenderer.invoke("setKey", name, value),
   testConnection: (role) => ipcRenderer.invoke("testConnection", role),
   listModels: (role, provider) => ipcRenderer.invoke("listModels", role, provider),
+  qgridUp: (fresh) => ipcRenderer.invoke("qgridUp", fresh),
   storageInfo: () => ipcRenderer.invoke("storageInfo"),
   openDataFolder: () => ipcRenderer.invoke("openDataFolder"),
   appInfo: () => ipcRenderer.invoke("appInfo"),
