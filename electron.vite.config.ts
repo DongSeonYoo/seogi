@@ -29,7 +29,7 @@ const cspInBuild: Plugin = {
 };
 
 export default defineConfig({
-  // electron-vite externalizes production dependencies. Only sherpa and its native addon ship loose.
+  // electron-vite externalizes production dependencies. Native addons (sherpa, transcribe-cpp) ship loose.
   // cli.ts is the seogi command (src/main/cli.ts), run by the app's Electron as Node.
   main: { build: { license: true, rollupOptions: { input: { index: "src/main/index.ts", cli: "src/main/cli.ts" } } } },
   // Sandboxed preloads cannot be ES modules.

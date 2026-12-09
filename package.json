@@ -26,25 +26,32 @@
     "zod": "^4.6.7"
   },
   "dependencies": {
-    "sherpa-onnx-node": "^2.0.1"
+    "sherpa-onnx-node": "^2.0.1",
+    "transcribe-cpp": "0.6.0"
   },
   "scripts": {
-    "dev": "sh scripts/build-speech.sh && sh scripts/build-whisper.sh && electron-vite dev",
-    "build": "sh scripts/build-speech.sh && sh scripts/build-whisper.sh && electron-vite build",
+    "dev": "sh scripts/build-speech.sh && electron-vite dev",
+    "build": "sh scripts/build-speech.sh && electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc",
     "test": "node --test src/",
-    "dist": "sh scripts/build-speech.sh && sh scripts/build-whisper.sh && electron-vite build && electron-builder --mac --dir && sh scripts/sign-mac.sh dist/mac-arm64/Seogi.app"
+    "dist": "sh scripts/build-speech.sh && electron-vite build && electron-builder --mac --dir && sh scripts/sign-mac.sh dist/mac-arm64/Seogi.app"
   },
   "build": {
     "appId": "io.github.dongseonyoo.seogi",
     "productName": "Seogi",
-    "electronLanguages": ["en", "ko"],
+    "electronLanguages": [
+      "en",
+      "ko"
+    ],
     "files": [
       "out/**"
     ],
     "asarUnpack": [
-      "node_modules/sherpa-onnx-*/**"
+      "node_modules/sherpa-onnx-*/**",
+      "node_modules/koffi/**",
+      "node_modules/transcribe-cpp/**",
+      "node_modules/@transcribe-cpp/**"
     ],
     "directories": {
       "output": "dist"
@@ -54,7 +61,9 @@
       "protocols": [
         {
           "name": "Seogi meeting",
-          "schemes": ["seogi"]
+          "schemes": [
+            "seogi"
+          ]
         }
       ],
       "target": "dir",

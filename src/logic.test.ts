@@ -1081,3 +1081,55 @@ test("the seogi command reads a meeting being recorded without ending it", async
   closed.raw.close();
   rmSync(dir, { recursive: true });
 });
+
+test("wavToFloat32 round-trips toWav samples and rejects non-WAV buffers", async () => {
+  const { toWav, wavToFloat32 } = await import("./main/wav.ts");
+  const pcm = new Int16Array([0, 16384, -16384, 32767, -32768]);
+  const out = wavToFloat32(toWav(pcm));
+  assert.equal(out.length, pcm.length);
+  for (let i = 0; i < pcm.length; i++) assert.ok(Math.abs(out[i] - pcm[i] / 0x8000) < 1e-6);
+  assert.throws(() => wavToFloat32(new Uint8Array(20)), /RIFF\/WAVE/);
+});
+
+test("local models list Cohere Transcribe 2 (2B and Nano) alongside Apple", async () => {
+  const { listModels } = await import("./main/models.ts");
+  const store = { get: () => ({ qgridUrl: "", locale: "en" }), key: () => "" } as never;
+  const r = await listModels(store, "live", "local");
+  assert.ok(r.ok);
+  assert.deepEqual(r.models.map((m) => m.id), ["cohere-2", "cohere-2-nano", "apple"]);
+});
+
+test("openCohereStream cuts stretches at pauses, tightens bounds by word timestamps, and flushes on stop", async () => {
+  const { openCohereStream } = await import("./main/cohere.ts");
+  const events: import("./shared/types.ts").LiveEvent[] = [];
+  let calls = 0;
+  const stream = openCohereStream("cohere-2-nano", "ko", (e) => events.push(e), async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        text: "안녕하세요 반갑습니다.",
+        words: [
+          { text: "안녕하세요", startSecond: 0.2, endSecond: 0.9 },
+          { text: "반갑습니다.", startSecond: 1.0, endSecond: 1.6 },
+        ],
+      };
+    }
+    return { text: "마지막 문장", words: [{ text: "마지막", startSecond: 0.1, endSecond: 0.4 }] };
+  });
+  const loud = (sec: number) => new Int16Array(Math.round(sec * 16000)).fill(4000);
+  const quiet = (sec: number) => new Int16Array(Math.round(sec * 16000));
+  // 1 s silence (cleared) -> 2 s speech + 0.7 s pause (committed) -> 0.5 s tail speech (flushed on stop)
+  stream.audio(quiet(1.0));
+  stream.audio(loud(2.0));
+  stream.audio(quiet(0.7));
+  stream.audio(loud(0.5));
+  await stream.stop();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((e) => e.type === "segment" && [e.id, e.text]), [
+    ["c0", "안녕하세요 반갑습니다."],
+    ["c1", "마지막 문장"],
+  ]);
+  const [first, second] = events as Extract<import("./shared/types.ts").LiveEvent, { type: "segment" }>[];
+  assert.ok(Math.abs(first.startSec - 1.2) < 1e-9 && Math.abs(first.endSec - 2.6) < 1e-9);
+  assert.ok(Math.abs(second.startSec - 3.8) < 1e-9 && Math.abs(second.endSec - 4.1) < 1e-9);
+});

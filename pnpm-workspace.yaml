@@ -1,3 +1,11 @@
 allowBuilds:
   # Windows installer only; not needed for the macOS build.
   electron-winstaller: false
+  koffi: false
+minimumReleaseAgeExclude:
+  - '@transcribe-cpp/darwin-arm64-metal@0.6.0'
+  - '@transcribe-cpp/darwin-x64-cpu@0.6.0'
+  - '@transcribe-cpp/linux-arm64-cpu-vulkan@0.6.0'
+  - '@transcribe-cpp/linux-x64-cpu-vulkan@0.6.0'
+  - '@transcribe-cpp/win32-x64-cpu-vulkan@0.6.0'
+  - transcribe-cpp@0.6.0

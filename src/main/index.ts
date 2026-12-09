@@ -12,6 +12,7 @@ import type {
   KeyName,
   LibraryOp,
   LibraryView,
+  LocalDownloadModel,
   MenuSpec,
   ModelRole,
   ImportProgress,
@@ -33,7 +34,7 @@ import { assignSpeakers, AudioRing, nameBetween, speakerTurns, VoiceBook } from 
 import { LiveCaptions, openLiveStream } from "./live";
 import { openLocalStream } from "./localSpeech";
 import { signInChatGPT, signOutChatGPT } from "./chatgpt";
-import { downloadWhisper, openWhisperStream, setWhisperDir, stopWhisper, whisperPrompt, whisperReady } from "./whisper";
+import { cohereReady, downloadCohere, isCohereModel, openCohereStream, setCohereDir, stopCohere } from "./cohere";
 import { appMenu } from "./menu";
 import { listModels } from "./models";
 import { openSettings } from "./settings";
@@ -48,7 +49,7 @@ app.setPath("userData", dataDir);
 const audioDir = path.join(dataDir, "meetings");
 const chunkIndex = new ChunkIndex();
 const modelsDir = path.join(dataDir, "models");
-setWhisperDir(modelsDir);
+setCohereDir(modelsDir, app.isPackaged);
 /** Lines per translation request: one or two while recording; a finished meeting goes in these steps. */
 const TRANSLATE_BATCH = 20;
 let aiModule: Promise<typeof import("./ai")> | undefined;
@@ -316,7 +317,7 @@ app.whenReady().then(async () => {
   }
   app.on("before-quit", () => {
     void removeAudio(db.purgeDeleted(), true);
-    stopWhisper();
+    void stopCohere();
   });
 
   /** `tailMs`: how long a stop waits for captions the renderer still sends (GPT-Live). */
@@ -369,8 +370,8 @@ app.whenReady().then(async () => {
     const captions = new LiveCaptions(
       (onEvent) =>
         provider === "local"
-          ? model === "whisper"
-            ? openWhisperStream(s.language, whisperPrompt(s.language, glossaryTerms(glossary)), onEvent)
+          ? isCohereModel(model)
+            ? openCohereStream(model, s.language, onEvent)
             : openLocalStream(s.language, glossaryTerms(glossary), onEvent)
           : openLiveStream(
               provider === "qgrid"
@@ -400,7 +401,8 @@ app.whenReady().then(async () => {
     return (id !== LIVE_TEST_ID && db.sessionOptions(id).glossary) || settings.get().glossary;
   }
   function liveModelFor(id: number) {
-    return (id !== LIVE_TEST_ID && db.sessionOptions(id).liveModel) || settings.get().live.model;
+    const model = (id !== LIVE_TEST_ID && db.sessionOptions(id).liveModel) || settings.get().live.model;
+    return model === "whisper" ? "cohere-2" : model;
   }
 
   /** Audio is kept for playback only; the transcript comes from the live captions. */
@@ -799,13 +801,15 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("testConnection", async (_e, role: ConnectionRole) => (await loadAI()).testConnection(settings, role));
   ipcMain.handle("listModels", (_e, role: ModelRole, provider: string) => listModels(settings, role, provider));
-  // Local Whisper's model: whether it is here, and fetching it with progress (whisper-progress).
-  ipcMain.handle("whisperReady", () => whisperReady());
-  ipcMain.handle("downloadWhisper", (e) =>
-    downloadWhisper((done) => broadcast("whisper-progress", done)).then(
-      () => null,
-      (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    ));
+  // Downloadable local models (Cohere Transcribe 2 / Nano): readiness and progress (local-model-progress).
+  ipcMain.handle("localModelReady", (_e, model: LocalDownloadModel) => isCohereModel(model) && cohereReady(model));
+  ipcMain.handle("downloadLocalModel", (_e, model: LocalDownloadModel) =>
+    isCohereModel(model)
+      ? downloadCohere(model, (done) => broadcast("local-model-progress", model, done)).then(
+          () => null,
+          (err: unknown) => (err instanceof Error ? err.message : String(err)),
+        )
+      : Promise.resolve(`Unknown local model: ${model}`));
   ipcMain.handle("storageInfo", (): StorageInfo => {
     const dbFiles = readdirSync(dataDir).filter((f) => f.startsWith("seogi.db"));
     const database = dbFiles.reduce((n, f) => n + (statSync(path.join(dataDir, f), { throwIfNoEntry: false })?.size ?? 0), 0);

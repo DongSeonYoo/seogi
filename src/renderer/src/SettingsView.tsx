@@ -9,6 +9,7 @@ import {
   type ConnectionRole,
   type KeyName,
   type LiveProvider,
+  type LocalDownloadModel,
   type ModelList,
   type ModelOption,
   type ModelRole,
@@ -354,7 +355,7 @@ function ModelGroup({
           <CommitInput id={id} value={value.model} onCommit={(model) => onChange({ ...value, model })} />
         )}
       </Row>
-      {value.provider === "local" && value.model === "whisper" && <WhisperModel />}
+      {value.provider === "local" && isLocalDownloadModel(value.model) && <LocalModelDownload key={value.model} model={value.model} />}
       {!!selected?.efforts?.length && (
         <Row label={t("settings.effort")} description={t("settings.effortDesc")} htmlFor={`${role}-effort`}>
           <Select
@@ -381,33 +382,59 @@ function ModelGroup({
   );
 }
 
-/** Local Whisper's model: downloaded once (1.6 GB) before Whisper can be used. */
-function WhisperModel() {
+const LOCAL_MODEL_SIZE: Record<LocalDownloadModel, string> = {
+  "cohere-2": "2.35 GB",
+  "cohere-2-nano": "528 MB",
+};
+const isLocalDownloadModel = (id: string): id is LocalDownloadModel => id in LOCAL_MODEL_SIZE;
+
+/** Downloadable on-device model (Cohere Transcribe 2 / Nano): downloaded once before use. */
+function LocalModelDownload({ model }: { model: LocalDownloadModel }) {
   const t = useT();
   const [ready, setReady] = useState<boolean | null>(null);
   const [done, setDone] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const size = LOCAL_MODEL_SIZE[model];
+  const name = MODEL_NAME[model] ?? model;
   useEffect(() => {
-    void window.api.whisperReady().then(setReady);
-    return window.api.onWhisperProgress(setDone);
-  }, []);
+    mounted.current = true;
+    void window.api.localModelReady(model).then((ok) => {
+      if (mounted.current) setReady(ok);
+    });
+    const off = window.api.onLocalModelProgress((m, progress) => {
+      if (mounted.current && m === model) setDone(progress);
+    });
+    return () => {
+      mounted.current = false;
+      off();
+    };
+  }, [model]);
   async function download() {
     setError(null);
     setDone(0);
-    const failed = await window.api.downloadWhisper();
+    const failed = await window.api.downloadLocalModel(model);
+    if (!mounted.current) return;
     setDone(null);
     setError(failed);
-    setReady(await window.api.whisperReady());
+    const ok = await window.api.localModelReady(model);
+    if (mounted.current) setReady(ok);
   }
   return (
     <Row
-      label={t("settings.whisperModel")}
-      description={error ? t("settings.whisperFailed", { error }) : ready ? t("settings.whisperReady") : t("settings.whisperNeeded")}
+      label={t("settings.localModel")}
+      description={
+        error
+          ? t("settings.localModelFailed", { error })
+          : ready
+            ? t("settings.localModelReady")
+            : t("settings.localModelNeeded", { name, size })
+      }
     >
       {ready ? null : done !== null ? (
-        <span className="tnum" role="status">{t("settings.whisperDownloading", { percent: Math.floor(done * 100) })}</span>
+        <span className="tnum" role="status">{t("settings.localModelDownloading", { percent: Math.floor(done * 100) })}</span>
       ) : (
-        <Button onClick={() => void download()} disabled={ready === null}>{t("settings.whisperDownload")}</Button>
+        <Button onClick={() => void download()} disabled={ready === null}>{t("settings.localModelDownload", { size })}</Button>
       )}
     </Row>
   );

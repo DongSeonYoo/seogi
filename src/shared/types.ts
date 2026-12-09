@@ -145,8 +145,15 @@ export type LiveProvider = "local" | "qgrid" | "openai";
 /** "chatgpt": the signed-in ChatGPT account's plan (Sign in with ChatGPT), no key. */
 export type SummaryProvider = "chatgpt" | "qgrid" | "openai" | "anthropic";
 
+/** Downloadable on-device transcription models (GGUF via transcribe.cpp). */
+export type LocalDownloadModel = "cohere-2" | "cohere-2-nano";
+
 /** The on-device engines by name; other models show their ids. */
-export const MODEL_NAME: Record<string, string> = { apple: "Apple · macOS", whisper: "Whisper large-v3-turbo" };
+export const MODEL_NAME: Record<string, string> = {
+  apple: "Apple · macOS",
+  "cohere-2": "Cohere Transcribe 2 (2B)",
+  "cohere-2-nano": "Cohere Transcribe 2 Nano (450M)",
+};
 
 export const DEFAULT_MODELS = {
   live: { local: "apple", openai: "gpt-live-transcribe", qgrid: "openai/gpt-live-transcribe" },
@@ -241,11 +248,11 @@ export type Api = {
   /** Transcribes a track's opening audio (16 kHz mono from 0 s) that reached no live session. */
   transcribeOpening(id: number, track: Track, pcm: Int16Array, token?: number): Promise<void>;
   importFile(id: number, pcm: Int16Array, language: string, ogg: (Uint8Array | null)[]): Promise<boolean>;
-  /** Whether local Whisper's model is downloaded. */
-  whisperReady(): Promise<boolean>;
-  /** Downloads it; resolves to null, or the error. Progress (0-1) comes via onWhisperProgress. */
-  downloadWhisper(): Promise<string | null>;
-  onWhisperProgress(listener: (done: number) => void): () => void;
+  /** Whether a downloadable local transcription model is present on disk. */
+  localModelReady(model: LocalDownloadModel): Promise<boolean>;
+  /** Downloads a local model; resolves to null, or the error. Progress (0-1) comes via onLocalModelProgress. */
+  downloadLocalModel(model: LocalDownloadModel): Promise<string | null>;
+  onLocalModelProgress(listener: (model: LocalDownloadModel, done: number) => void): () => void;
   /** null: the import of `id` ended. */
   onImportProgress(listener: (id: number, progress: ImportProgress | null) => void): () => void;
   /** The glossary of a meeting being recorded with GPT-Live changed. */

@@ -37,6 +37,11 @@ export async function openSettings(dir: string) {
     settings.live = { provider, model: DEFAULT_MODELS.live[provider] };
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
   }
+  // Local Whisper was replaced by Cohere Transcribe 2.
+  if (settings.live.provider === "local" && settings.live.model === "whisper") {
+    settings.live = { provider: "local", model: "cohere-2" };
+    writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+  }
   // Not awaited: decrypting asks the keychain, which can show a prompt (after the app's signature
   // changes, for one) and waits for an answer; the window must not wait with it.
   let keys: Partial<Record<KeyName, string>> = {};

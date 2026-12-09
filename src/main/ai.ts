@@ -7,7 +7,7 @@ import type { ConnectionResult, ConnectionRole, SpeakerNames, Summary, Utterance
 import { glossaryPrompt, glossaryTerms, isPromptEcho, type Transcript } from "./transcription.ts";
 import { transcribeLocalFile } from "./localSpeech.ts";
 import { chatgptFetch } from "./chatgpt.ts";
-import { transcribeWhisper, whisperPrompt } from "./whisper.ts";
+import { isCohereModel, transcribeCohereWav } from "./cohere.ts";
 import type { SettingsStore } from "./settings";
 import { summarizeParts, SUMMARY_INPUT, SUMMARY_OUTPUT, type CitedNotes } from "./summaryParts.ts";
 
@@ -18,8 +18,8 @@ const FILE_MODEL = { qgrid: "openai/gpt-transcribe", openai: "gpt-4o-transcribe"
 export async function transcribeFile(store: SettingsStore, wav: Uint8Array, glossary: string, lang = store.get().language, abortSignal?: AbortSignal): Promise<Transcript> {
   const s = store.get();
   if (s.live.provider === "local")
-    return s.live.model === "whisper"
-      ? transcribeWhisper(wav, lang, whisperPrompt(lang, glossaryTerms(glossary)))
+    return isCohereModel(s.live.model)
+      ? transcribeCohereWav(s.live.model, wav, lang, abortSignal)
       : transcribeLocalFile(wav, lang, glossaryTerms(glossary));
   const id = FILE_MODEL[s.live.provider];
   // Detecting the language, a hint in another language (Korean names under "용어:") pulls short

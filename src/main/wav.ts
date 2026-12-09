@@ -6,6 +6,29 @@ export function toFloat32(pcm: Int16Array) {
   return samples;
 }
 
+/** Reads 16-bit little-endian PCM from a RIFF/WAVE buffer as mono float32 samples in [-1, 1]. */
+export function wavToFloat32(wav: Uint8Array): Float32Array {
+  if (wav.byteLength < 12) return new Float32Array(0);
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const tag = (at: number) => String.fromCharCode(wav[at], wav[at + 1], wav[at + 2], wav[at + 3]);
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") throw new Error("Not a RIFF/WAVE buffer");
+  let offset = 12;
+  while (offset + 8 <= wav.byteLength) {
+    const id = tag(offset);
+    const size = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    if (id === "data") {
+      const byteLen = Math.min(size, wav.byteLength - dataStart);
+      const count = Math.floor(byteLen / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i++) out[i] = view.getInt16(dataStart + i * 2, true) / 0x8000;
+      return out;
+    }
+    offset = dataStart + size + (size & 1);
+  }
+  return new Float32Array(0);
+}
+
 /** 16 kHz mono PCM16 RIFF/WAVE: the one format every transcription provider here accepts. */
 export function toWav(pcm: Int16Array): Uint8Array {
   const buf = Buffer.alloc(44 + pcm.byteLength);

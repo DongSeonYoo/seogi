@@ -46,8 +46,9 @@ export async function listModels(store: SettingsStore, role: ModelRole, provider
   try {
     if (provider === "local")
       return { ok: true, models: [
+        { id: "cohere-2", available: true, detail: t("model.cohere2") },
+        { id: "cohere-2-nano", available: true, detail: t("model.cohere2Nano") },
         { id: "apple", available: localSpeechAvailable(), detail: t("model.apple") },
-        { id: "whisper", available: true, detail: t("model.whisper") },
       ] };
     if (provider === "chatgpt") {
       const ids = await chatgptModels(store);
