@@ -708,6 +708,121 @@ test("turns for import fold short turns into a neighbour and never cover the sam
   assert.deepEqual(cleanTurns([{ start: 1, end: 1.2, speaker: 1 }]), [{ start: 1, end: 1.2, speaker: 1 }]);
 });
 
+test("a line's voice is the one heard most during it, and none in silence", async () => {
+  const { lineVoice } = await import("./main/liveVoices.ts");
+  const segments = [
+    { start: 0, end: 3, speaker: 2 },
+    { start: 2, end: 6, speaker: 1 },
+    { start: 5, end: 8, speaker: 2 }, // overlapping turns: both count
+  ];
+  assert.equal(lineVoice({ start: 0, end: 4 }, segments), 2);
+  assert.equal(lineVoice({ start: 2.5, end: 6 }, segments), 1);
+  assert.equal(lineVoice({ start: 4, end: 8 }, segments), 2);
+  assert.equal(lineVoice({ start: 9, end: 12 }, segments), undefined);
+});
+
+/** A diarization stream that hears `turns`, `lagSec` behind the audio fed until it is flushed. */
+function fakeVoiceStream(turns: { start: number; end: number; speaker: number }[], lagSec = 0) {
+  const calls = { fed: [] as number[], flushed: 0, resets: 0 };
+  let fed = 0;
+  const upTo = (sec: number) => ({
+    processedSec: sec,
+    segments: turns.filter((t) => t.start < sec).map((t) => ({ ...t, end: Math.min(t.end, sec) })),
+  });
+  const stream = {
+    feed: async (pcm: Float32Array) => {
+      calls.fed.push(pcm.length);
+      fed += pcm.length / RATE;
+      return upTo(Math.max(0, fed - lagSec));
+    },
+    flush: async () => (calls.flushed++, upTo(fed)),
+    reset: async () => void calls.resets++,
+  };
+  return { calls, open: async () => stream };
+}
+const voiceAudio = (sec: number) => new Int16Array(Math.round(sec * RATE));
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test("live voices place a line once the stream has passed its end, numbering new voices after the meeting's", async () => {
+  const { LiveVoices } = await import("./main/liveVoices.ts");
+  const { open } = fakeVoiceStream([{ start: 0, end: 3, speaker: 7 }, { start: 3, end: 6, speaker: 2 }], 0.5);
+  const placed: [number, number][][] = [];
+  const voices = new LiveVoices(open, { used: () => [1], place: (named) => void placed.push([...named]) });
+  voices.session(0);
+  voices.lines([{ id: 10, startSec: 0.5, endSec: 2.5 }, { id: 11, startSec: 3.5, endSec: 5.5 }]);
+  voices.audio(voiceAudio(3));
+  await settled();
+  assert.deepEqual(placed, [[[10, 2]]]); // line 11 is not heard yet
+  voices.audio(voiceAudio(3));
+  await settled();
+  assert.deepEqual(placed, [[[10, 2]], [[11, 3]]]);
+});
+
+test("live voices map line times through the capture session they fall in, across a pause", async () => {
+  const { LiveVoices } = await import("./main/liveVoices.ts");
+  const { open } = fakeVoiceStream([{ start: 0, end: 4, speaker: 1 }, { start: 4, end: 8, speaker: 2 }]);
+  const named = new Map<number, number>();
+  const voices = new LiveVoices(open, { used: () => [], place: (m) => m.forEach((s, l) => named.set(l, s)) });
+  voices.session(0);
+  voices.audio(voiceAudio(4));
+  voices.session(10); // resumed: meeting time 10 s is stream time 4 s
+  voices.lines([
+    { id: 1, startSec: 1, endSec: 3 },
+    { id: 2, startSec: 2, endSec: 8 }, // runs past its session's audio: heard only to its end
+    { id: 3, startSec: 11, endSec: 13 },
+  ]);
+  voices.audio(voiceAudio(4));
+  await settled();
+  assert.deepEqual([...named].sort(), [[1, 1], [2, 1], [3, 2]]);
+});
+
+test("a voice named by hand keeps the name, also from a line not heard yet, and a merge moves the voices with it", async () => {
+  const { LiveVoices } = await import("./main/liveVoices.ts");
+  const turns = [[0, 2, 1], [2, 4, 2], [4, 6, 3], [6, 8, 2], [8, 10, 3], [10, 12, 2]].map(([start, end, speaker]) => ({ start, end, speaker }));
+  const { open } = fakeVoiceStream(turns);
+  const named = new Map<number, number>();
+  const voices = new LiveVoices(open, { used: () => [...named.values()], place: (m) => m.forEach((s, l) => named.set(l, s)) });
+  voices.session(0);
+  const line = (id: number, at: number) => ({ id, startSec: at + 0.2, endSec: at + 1.8 });
+  voices.lines([line(1, 0), line(2, 2), line(3, 4)]);
+  voices.audio(voiceAudio(6));
+  await settled();
+  assert.deepEqual([...named], [[1, 1], [2, 2], [3, 3]]);
+  voices.named(3, 1, 3); // speaker 3 is speaker 1 heard as two
+  voices.lines([line(4, 6), line(5, 8), line(6, 10)]);
+  voices.named(4, 5); // named before the stream reached it
+  voices.audio(voiceAudio(6));
+  await settled();
+  assert.equal(named.get(4), undefined); // set by hand: never placed over
+  assert.equal(named.get(5), 1); // voice 3 follows the merge
+  assert.equal(named.get(6), 5); // voice 2 follows the hand-named line
+});
+
+test("finishing live voices processes the last audio, places every remaining line, and resets; an abort only resets", async () => {
+  const { LiveVoices } = await import("./main/liveVoices.ts");
+  const turns = [{ start: 0, end: 2.5, speaker: 1 }];
+  const done = fakeVoiceStream(turns, 1);
+  const named = new Map<number, number>();
+  const voices = new LiveVoices(done.open, { used: () => [], place: (m) => m.forEach((s, l) => named.set(l, s)) });
+  voices.session(0);
+  voices.lines([{ id: 1, startSec: 0.5, endSec: 2 }, { id: 2, startSec: 2 }]);
+  voices.audio(voiceAudio(2.5));
+  await settled();
+  assert.equal(named.size, 0); // the stream is 1 s behind
+  await voices.finish();
+  assert.deepEqual([...named], [[1, 1], [2, 1]]);
+  assert.deepEqual(done.calls, { fed: [RATE, RATE, RATE / 2], flushed: 1, resets: 1 });
+
+  const aborted = fakeVoiceStream(turns);
+  const thrown = new LiveVoices(aborted.open, { used: () => [], place: () => assert.fail("nothing is placed") });
+  thrown.session(0);
+  thrown.lines([{ id: 1, startSec: 3, endSec: 4 }]);
+  thrown.audio(voiceAudio(1.5));
+  await settled();
+  await thrown.abort();
+  assert.deepEqual(aborted.calls, { fed: [RATE], flushed: 0, resets: 1 });
+});
+
 test("recorded lines take the voice that talks most during them, the nearest one in silence, renumbered by first line", async () => {
   const { assignSpeakers } = await import("./main/speakers.ts");
   const turns = [

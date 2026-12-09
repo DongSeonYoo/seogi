@@ -26,10 +26,10 @@ import { joinSplitSentences } from "../shared/transcript";
 import { glossaryPrompt, glossaryTerms, isPromptEcho, splitUtterances } from "./transcription";
 import { openDb } from "./db";
 import { History, perform } from "./library";
-import { diarize, stopDiarize } from "./diarize";
-import { cleanModelDownloads, ensureModels } from "./modelFiles";
-import { embedVoice } from "./voices";
-import { assignSpeakers, AudioRing, cleanTurns, nameBetween, speakerTurns, VoiceBook } from "./speakers";
+import { diarize, openVoiceStream, stopDiarize } from "./diarize";
+import { LiveVoices } from "./liveVoices";
+import { cleanModelDownloads } from "./modelFiles";
+import { assignSpeakers, cleanTurns, nameBetween, speakerTurns } from "./speakers";
 import { LiveCaptions, openLiveStream } from "./live";
 import { openLocalStream } from "./localSpeech";
 import { signInChatGPT, signOutChatGPT } from "./chatgpt";
@@ -142,57 +142,37 @@ app.whenReady().then(async () => {
     const rows = db.addUtterances(id, track, segments);
     if (rows.length) win?.webContents.send("utterances-added", id, rows);
     if (rows.length) translateMeeting(id);
-    // The other side's voices are told apart as they speak (see placeVoices).
-    if (track === "system" && live.has(id))
-      void nameVoices(id, rows.map((r, i) => ({ id: r.id, startSec: r.startSec, endSec: segments[i]?.endSec })));
+    // The other side's voices are told apart as they speak (see voicesFor).
+    if (track === "system") voices.get(id)?.lines(rows.map((r, i) => ({ id: r.id, startSec: r.startSec, endSec: segments[i]?.endSec })));
   }
 
+  /** Speaker numbers a meeting uses: on its lines, or named. */
+  const speakersUsed = (id: number) => {
+    const m = db.getMeeting(id);
+    return [...(m?.utterances.map((u) => u.speaker ?? 0) ?? []), ...Object.keys(m?.speakerNames ?? {}).map(Number).filter(Boolean)];
+  };
   /**
-   * Live naming of the other side's voices: a line the user names during a recording enrolls its
-   * audio under that name (a speaker number); later lines that sound alike enough take it. The
-   * book lasts until the meeting ends, across pauses.
+   * Live naming of the other side's voices: Nemotron streams the system audio and each line takes
+   * the voice heard most in it. One per meeting recording, kept across pauses until it ends.
    */
-  const voiceBook = new Map<number, VoiceBook>();
-  async function voiceOf(entry: LiveSession, startSec: number, endSec: number) {
-    const audio = entry.voice.slice(startSec - entry.offsetSec, endSec - entry.offsetSec);
-    return audio && embedVoice(audio, (await speakerModels()).embedding);
-  }
-  /** One naming pass at a time per meeting, so two lines of a new voice cannot each start one. */
-  const naming = new Map<number, Promise<void>>();
-  function nameVoices(id: number, lines: { id: number; startSec: number; endSec?: number }[]) {
-    const run = (naming.get(id) ?? Promise.resolve()).then(() => placeVoices(id, lines));
-    naming.set(id, run);
-    return run;
-  }
-  async function placeVoices(id: number, lines: { id: number; startSec: number; endSec?: number }[]) {
-    const named = new Map<number, number>();
-    for (const line of lines) {
-      const entry = live.get(id);
-      if (!entry) return;
-      const book = voiceBook.get(id) ?? new VoiceBook();
-      voiceBook.set(id, book);
-      try {
-        const v = await voiceOf(entry, line.startSec, line.endSec ?? line.startSec + 6);
-        if (!v) continue;
-        // A line of unknown length can join a voice but not start one.
-        const sec = line.endSec === undefined ? 0 : line.endSec - line.startSec;
-        const placed = book.place(line.id, v, sec, () => {
-          const m = db.getMeeting(id);
-          const used = [...(m?.utterances.map((u) => u.speaker ?? 0) ?? []), ...Object.keys(m?.speakerNames ?? {}).map(Number).filter(Boolean), ...book.keys()];
-          return Math.max(0, ...used) + 1;
-        });
-        for (const [l, speaker] of placed) named.set(l, speaker);
-      } catch (e) {
-        console.warn("[seogi] voice naming failed:", e);
-        return;
-      }
+  const voices = new Map<number, LiveVoices>();
+  function voicesFor(id: number) {
+    let v = voices.get(id);
+    if (!v) {
+      v = new LiveVoices(openVoiceStream, {
+        used: () => speakersUsed(id),
+        place: (named) => {
+          // A short unplaced line between two lines of one voice is that voice too.
+          const others = db.getMeeting(id)?.utterances.filter((u) => u.track === "system") ?? [];
+          for (const [line, speaker] of nameBetween(others.map((u) => ({ ...u, speaker: named.get(u.id) ?? u.speaker }))))
+            named.set(line, speaker);
+          db.setSpeakers(id, named);
+          notify(id);
+        },
+      });
+      voices.set(id, v);
     }
-    const others = db.getMeeting(id)?.utterances.filter((u) => u.track === "system") ?? [];
-    for (const [line, speaker] of nameBetween(others.map((u) => ({ ...u, speaker: named.get(u.id) ?? u.speaker }))))
-      named.set(line, speaker);
-    if (!named.size) return;
-    db.setSpeakers(id, named);
-    notify(id);
+    return v;
   }
   /**
    * Lines not yet in the meeting's translation language get one as soon as they are stored: each
@@ -239,13 +219,13 @@ app.whenReady().then(async () => {
     notify(meetingId);
   }
 
-  async function nameVoice(meetingId: number, utteranceId: number, name: string) {
+  function nameVoice(meetingId: number, utteranceId: number, name: string) {
     const m = db.getMeeting(meetingId);
     const u = m?.utterances.find((x) => x.id === utteranceId);
-    const entry = live.get(meetingId);
+    const recording = voices.get(meetingId);
     name = name.trim();
     // After the recording, or for the recorder's own track, a name is the whole voice's.
-    if (!m || !u || !entry || u.track !== "system" || !name) {
+    if (!m || !u || !recording || u.track !== "system" || !name) {
       if (!m || !u) return;
       const key = speakerKey(u);
       const before = m.speakerNames[key] ?? "";
@@ -256,32 +236,18 @@ app.whenReady().then(async () => {
       return notify(meetingId);
     }
     // During it, a name given to a voice told apart names all of it; a name another voice has
-    // already joins the two (one person heard as two); a line of no voice yet starts one.
+    // already joins the two (one person heard as two); a line of no voice yet starts one. The
+    // line's voice keeps the name for the rest of the recording.
     const known = Object.entries(m.speakerNames).find(([key, given]) => given === name && /^\d+$/.test(key));
-    const used = [...m.utterances.map((x) => x.speaker ?? 0), ...Object.keys(m.speakerNames).map(Number).filter(Boolean)];
-    const speaker = known ? Number(known[0]) : u.speaker ?? Math.max(0, ...used, ...(voiceBook.get(meetingId)?.keys() ?? [])) + 1;
-    const book = voiceBook.get(meetingId) ?? new VoiceBook();
-    voiceBook.set(meetingId, book);
+    const speaker = known ? Number(known[0]) : u.speaker ?? Math.max(0, ...speakersUsed(meetingId)) + 1;
     if (u.speaker && u.speaker !== speaker) {
       db.setSpeakers(meetingId, new Map(m.utterances.filter((x) => x.speaker === u.speaker).map((x) => [x.id, speaker])));
       db.setSpeakerName(meetingId, String(u.speaker), "");
-      book.merge(u.speaker, speaker);
     }
     db.setSpeakerName(meetingId, String(speaker), name);
     db.setSpeakers(meetingId, new Map([[u.id, speaker]]));
+    recording.named(u.id, speaker, u.speaker ?? undefined);
     notify(meetingId);
-    const others = m.utterances.filter((x) => x.track === "system");
-    const next = others.find((x) => x.startSec > u.startSec)?.startSec ?? u.startSec + 8;
-    try {
-      const v = await voiceOf(entry, u.startSec, Math.min(next, u.startSec + 8));
-      if (!v) return;
-      book.add(speaker, v);
-    } catch (e) {
-      return console.warn("[seogi] voice enrolment failed:", e);
-    }
-    // Lines still unnamed from the last few minutes may be this voice too.
-    const unnamed = others.filter((x) => !x.speaker && x.id !== u.id);
-    await nameVoices(meetingId, unnamed.map((x, i) => ({ id: x.id, startSec: x.startSec, endSec: unnamed[i + 1]?.startSec })));
   }
   let menuState: { disabled: Set<string>; labels: Record<string, string> } = { disabled: new Set(), labels: {} };
   const rebuildMenu = () =>
@@ -331,8 +297,6 @@ app.whenReady().then(async () => {
     choice: LiveChoice;
     /** GPT-Live: captions come from the renderer's WebRTC sessions. */
     rendererDriven: boolean;
-    /** The other side's recent audio, for naming voices live. */
-    voice: AudioRing;
     openings: Set<Promise<void>>; abort: AbortController; openingError: string | null;
     stopping?: Promise<void>;
   };
@@ -397,8 +361,9 @@ app.whenReady().then(async () => {
       // GPT-Live turns arrive cut into sentences already; streamed pieces end at any short pause.
       !rendererDriven,
     );
+    if (id !== LIVE_TEST_ID) voicesFor(id).session(offsetSec);
     live.set(id, {
-      captions, token, offsetSec, choice, rendererDriven, voice: new AudioRing(), tailMs: rendererDriven ? GPT_LIVE_TAIL_MS + 1000 : 0,
+      captions, token, offsetSec, choice, rendererDriven, tailMs: rendererDriven ? GPT_LIVE_TAIL_MS + 1000 : 0,
       openings: new Set(), abort: new AbortController(), openingError: null,
     });
   }
@@ -469,8 +434,9 @@ app.whenReady().then(async () => {
     notify(id);
     const error = (await stopLive(id)) ?? pausedErrors.get(id) ?? null;
     pausedErrors.delete(id);
-    voiceBook.delete(id);
-    naming.delete(id);
+    // Not awaited: the meeting is done while the last lines' voices are placed.
+    void voices.get(id)?.finish();
+    voices.delete(id);
     db.clampUtterances(id);
     if (db.hasUtterances(id)) db.setStatus(id, "done", error);
     else db.setStatus(id, "error", error ?? storedMessage("error.nothingTranscribed"));
@@ -544,13 +510,6 @@ app.whenReady().then(async () => {
     importProgress(id, { phase: "speakers" });
     return diarize(samples);
   }
-  // The embedding model that names the other side's voices while recording.
-  let loadingModels: ReturnType<typeof ensureModels> | undefined;
-  const speakerModels = () =>
-    (loadingModels ??= ensureModels(modelsDir).finally(() => {
-      loadingModels = undefined;
-      cleanModelDownloads(modelsDir);
-    }));
   async function importFile(id: number, pcm: Int16Array, language: string, ogg: (Uint8Array | null)[]) {
     const durationSec = pcm.length / SAMPLE_RATE;
     const chunkSamples = IMPORT_CHUNK_SEC * SAMPLE_RATE;
@@ -629,6 +588,8 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("abortMeeting", async (_e, id: number) => {
     await stopLive(id);
+    void voices.get(id)?.abort();
+    voices.delete(id);
     db.setStatus(id, "new");
     notify(id);
   });
@@ -650,10 +611,12 @@ app.whenReady().then(async () => {
   ipcMain.on("liveAudio", (_e, id: number, track: Track, pcm: Int16Array, token?: number) => {
     const entry = sessionFor(id, token);
     entry?.captions.audio(track, pcm);
-    if (track === "system") entry?.voice.push(pcm);
+    if (entry && track === "system") voices.get(id)?.audio(pcm);
   });
   // GPT-Live sends no PCM for captions, so the other side's audio comes separately for voices.
-  ipcMain.on("voiceAudio", (_e, id: number, pcm: Int16Array) => live.get(id)?.voice.push(pcm));
+  ipcMain.on("voiceAudio", (_e, id: number, pcm: Int16Array) => {
+    if (live.has(id)) voices.get(id)?.audio(pcm);
+  });
   // Correcting a line still being spoken (see LiveCaptions.hold/fix). A line that finished and was
   // stored meanwhile is corrected where it is stored: its track's latest line with that word.
   ipcMain.on("holdDraft", (_e, id: number, key: string) => live.get(id)?.captions.hold(key));
@@ -890,7 +853,7 @@ app.whenReady().then(async () => {
   });
   win.once("ready-to-show", () => {
     void removeAudio(pendingAudio);
-    if (!loadingModels) cleanModelDownloads(modelsDir);
+    cleanModelDownloads(modelsDir);
   });
   load(win);
   win.on("closed", () => (win = null));

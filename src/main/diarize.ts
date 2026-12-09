@@ -1,4 +1,5 @@
-import type { DiarizeOptions, SpeakerSegment as Turn, TranscribeModel } from "transcribe-cpp";
+import type { DiarizeOptions, DiarizeSession, DiarizeUpdate, SpeakerSegment as Turn, TranscribeModel } from "transcribe-cpp";
+import type { VoiceStream, VoiceUpdate } from "./liveVoices.ts";
 import { downloadModel, loadTranscribe, modelPath, modelReady } from "./localModels.ts";
 import type { SpeakerSegment } from "./speakers.ts";
 
@@ -51,8 +52,42 @@ export function diarize(samples: Float32Array, signal?: AbortSignal): Promise<Sp
   return next;
 }
 
+/**
+ * Live streams have their own instance: an open stream leases its model, so offline runs there
+ * would fail. Streams take turns: each opens once the one before it was reset.
+ */
+const live = lazyModel();
+let turn: Promise<void> = Promise.resolve();
+
+export async function openVoiceStream(): Promise<VoiceStream> {
+  const before = turn;
+  let release!: () => void;
+  turn = new Promise((resolve) => (release = resolve));
+  await before;
+  let session: DiarizeSession | undefined;
+  try {
+    session = (await live.get()).createDiarizeSession();
+    const stream = await session.stream(preset("low_latency"));
+    const update = (u: DiarizeUpdate): VoiceUpdate => ({ segments: toSeconds(u.segments), processedSec: u.processedMs / 1000 });
+    let reset: Promise<void> | undefined;
+    return {
+      feed: async (pcm) => update(await stream.feed(pcm)),
+      flush: async () => update(await stream.flush()),
+      reset: () =>
+        (reset ??= stream.reset().finally(() => {
+          session!.dispose();
+          release();
+        })),
+    };
+  } catch (e) {
+    session?.dispose();
+    release();
+    throw e;
+  }
+}
+
 /** Releases the loaded models before the app exits. */
 export async function stopDiarize() {
   await serial;
-  await offline.dispose();
+  await Promise.all([offline.dispose(), live.dispose()]);
 }
