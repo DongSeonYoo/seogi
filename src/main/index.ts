@@ -33,7 +33,8 @@ import { assignSpeakers, AudioRing, nameBetween, speakerTurns, VoiceBook } from 
 import { LiveCaptions, openLiveStream } from "./live";
 import { openLocalStream } from "./localSpeech";
 import { signInChatGPT, signOutChatGPT } from "./chatgpt";
-import { cohereReady, downloadCohere, isCohereModel, openCohereStream, setCohereDir, stopCohere } from "./cohere";
+import { openCohereStream, stopCohere } from "./cohere";
+import { downloadModel, isCohereModel, modelReady, setModelsDir } from "./localModels";
 import { appMenu } from "./menu";
 import { listModels, qgridUp } from "./models";
 import { effectiveLive } from "../shared/settings";
@@ -49,7 +50,7 @@ app.setPath("userData", dataDir);
 const audioDir = path.join(dataDir, "meetings");
 const chunkIndex = new ChunkIndex();
 const modelsDir = path.join(dataDir, "models");
-setCohereDir(modelsDir, app.isPackaged);
+setModelsDir(modelsDir, app.isPackaged);
 /** Lines per translation request: one or two while recording; a finished meeting goes in these steps. */
 const TRANSLATE_BATCH = 20;
 let aiModule: Promise<typeof import("./ai")> | undefined;
@@ -819,10 +820,10 @@ app.whenReady().then(async () => {
   ipcMain.handle("listModels", (_e, role: ModelRole, provider: string) => listModels(settings, role, provider));
   ipcMain.handle("qgridUp", (_e, fresh?: boolean) => qgridUp(settings.get().qgrid.url, fresh));
   // Downloadable local models (Cohere Transcribe 2 / Nano): readiness and progress (local-model-progress).
-  ipcMain.handle("localModelReady", (_e, model: LocalDownloadModel) => isCohereModel(model) && cohereReady(model));
+  ipcMain.handle("localModelReady", (_e, model: LocalDownloadModel) => isCohereModel(model) && modelReady(model));
   ipcMain.handle("downloadLocalModel", (_e, model: LocalDownloadModel) =>
     isCohereModel(model)
-      ? downloadCohere(model, (done) => broadcast("local-model-progress", model, done)).then(
+      ? downloadModel(model, (done) => broadcast("local-model-progress", model, done)).then(
           () => null,
           (err: unknown) => (err instanceof Error ? err.message : String(err)),
         )

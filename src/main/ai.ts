@@ -9,7 +9,8 @@ import { glossaryPrompt, glossaryTerms, isPromptEcho, type Transcript } from "./
 import { transcribeLocalFile } from "./localSpeech.ts";
 import { qgridUp } from "./models.ts";
 import { chatgptFetch } from "./chatgpt.ts";
-import { isCohereModel, transcribeCohereWav } from "./cohere.ts";
+import { transcribeCohereWav } from "./cohere.ts";
+import { isCohereModel } from "./localModels.ts";
 import type { SettingsStore } from "./settings";
 import { summarizeParts, SUMMARY_INPUT, SUMMARY_OUTPUT, type CitedNotes } from "./summaryParts.ts";
 

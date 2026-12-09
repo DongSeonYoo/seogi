@@ -1,10 +1,7 @@
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
-import path from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { storedMessage } from "../shared/i18n.ts";
 import { MODEL_NAME, type LiveEvent, type LocalDownloadModel } from "../shared/types.ts";
 import { CommitPolicy, LONG_SEC, quietestCut, type LiveStream } from "./live.ts";
+import { loadTranscribe, modelPath, modelReady } from "./localModels.ts";
 import { SAMPLE_RATE, toFloat32, wavToFloat32 } from "./wav.ts";
 
 /**
@@ -14,82 +11,11 @@ import { SAMPLE_RATE, toFloat32, wavToFloat32 } from "./wav.ts";
  */
 export type CohereModelId = LocalDownloadModel;
 
-export type CohereModelSpec = { file: string; url: string; bytes: number };
-
-export const COHERE_MODELS: Record<CohereModelId, CohereModelSpec> = {
-  "cohere-2": {
-    file: "cohere-transcribe-2.0-Q8_0.gguf",
-    url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
-    bytes: 2_352_361_856,
-  },
-  "cohere-2-nano": {
-    file: "cohere-transcribe-2.0-nano-Q8_0.gguf",
-    url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf",
-    bytes: 527_797_280,
-  },
-};
-
-export const isCohereModel = (id: string): id is CohereModelId => id in COHERE_MODELS;
-
 /** Cohere Transcribe 2 rejects audio shorter than 20 ms (320 samples at 16 kHz). */
 const MIN_SAMPLES = Math.ceil(0.02 * SAMPLE_RATE);
 
-/** The data folder's models directory and packaging mode, set once at startup. */
-let modelsDir = "";
-let isPackaged = false;
-export function setCohereDir(dir: string, packaged = false) {
-  modelsDir = dir;
-  isPackaged = packaged;
-}
-
-export const cohereModelPath = (id: CohereModelId) => path.join(modelsDir, COHERE_MODELS[id].file);
-export const cohereReady = (id: CohereModelId) => !!modelsDir && existsSync(cohereModelPath(id));
-
-/** Downloads the model, reporting the fraction done; a second call for the same model joins it. */
-const downloading = new Map<CohereModelId, { promise: Promise<void>; listeners: Set<(done: number) => void> }>();
-
-export function downloadCohere(id: CohereModelId, progress: (done: number) => void): Promise<void> {
-  const active = downloading.get(id);
-  if (active) {
-    active.listeners.add(progress);
-    return active.promise;
-  }
-  const spec = COHERE_MODELS[id];
-  const dest = cohereModelPath(id);
-  const listeners = new Set<(done: number) => void>([progress]);
-  const notify = (done: number) => listeners.forEach((fn) => fn(done));
-  const promise = (async () => {
-    mkdirSync(modelsDir, { recursive: true });
-    const part = `${dest}.part`;
-    try {
-      const res = await fetch(spec.url);
-      if (!res.ok || !res.body) throw new Error(`Model download failed: ${res.status}`);
-      const total = Number(res.headers.get("content-length")) || spec.bytes;
-      let got = 0;
-      let shown = 0;
-      const count = new Transform({
-        transform(chunk: Buffer, _enc, done) {
-          got += chunk.length;
-          if (got - shown > total / 200) notify((shown = got) / total);
-          done(null, chunk);
-        },
-      });
-      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), count, createWriteStream(part));
-      renameSync(part, dest);
-      notify(1);
-    } catch (e) {
-      rmSync(part, { force: true });
-      throw e;
-    }
-  })().finally(() => downloading.delete(id));
-  downloading.set(id, { promise, listeners });
-  return promise;
-}
-
-type TranscribeModule = typeof import("transcribe-cpp");
 type Loaded = { id: CohereModelId; model: import("transcribe-cpp").TranscribeModel; session: import("transcribe-cpp").Session };
 
-let libPromise: Promise<TranscribeModule> | undefined;
 let loaded: Loaded | undefined;
 /**
  * transcribe.cpp 0.x allows at most one compute call in flight per model across all sessions, so
@@ -103,25 +29,9 @@ function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function loadLib(): Promise<TranscribeModule> {
-  return (libPromise ??= (async () => {
-    const mod = await import("transcribe-cpp");
-    if (isPackaged && !process.env.TRANSCRIBE_LIBRARY) {
-      const unpacked = mod.artifactDir().replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-      const dylib = path.join(unpacked, "libtranscribe.dylib");
-      if (existsSync(dylib)) process.env.TRANSCRIBE_LIBRARY = dylib;
-    }
-    // Silence verbose ggml info logs; keep warnings (2) and errors (3).
-    mod.setLogHandler((level, message) => {
-      if (level === 2 || level === 3) console.warn(`[transcribe.cpp] ${message.trim()}`);
-    });
-    return mod;
-  })());
-}
-
 async function ensureSession(id: CohereModelId): Promise<Loaded> {
   if (loaded?.id === id) return loaded;
-  if (!cohereReady(id)) {
+  if (!modelReady(id)) {
     throw new Error(storedMessage("error.cohereMissing", { name: MODEL_NAME[id] }));
   }
   if (loaded) {
@@ -129,8 +39,8 @@ async function ensureSession(id: CohereModelId): Promise<Loaded> {
     loaded.model.dispose();
     loaded = undefined;
   }
-  const { TranscribeModel } = await loadLib();
-  const model = await TranscribeModel.load(cohereModelPath(id));
+  const { TranscribeModel } = await loadTranscribe();
+  const model = await TranscribeModel.load(modelPath(id));
   const session = model.createSession();
   loaded = { id, model, session };
   return loaded;
@@ -144,7 +54,7 @@ export type CohereResult = {
 /** Pre-loads the model in the background while the first words are spoken. */
 export function warmupCohere(id: CohereModelId): Promise<void> {
   return runSerialized(async () => {
-    if (cohereReady(id)) await ensureSession(id);
+    if (modelReady(id)) await ensureSession(id);
   });
 }
 
