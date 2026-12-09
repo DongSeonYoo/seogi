@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DongSeonYoo/seogi/releases/latest/download/Seogi-macOS-arm64.zip"><img src="assets/readme/download-macos.svg" width="232" alt="Download Seogi for macOS (beta)"></a>
+  <a href="https://github.com/DongSeonYoo/seogi/releases/latest/download/Seogi-macOS-arm64.zip"><img src="assets/readme/download-macos.svg" width="232" alt="Download Seogi for macOS"></a>
 </p>
 
 <p align="center">
