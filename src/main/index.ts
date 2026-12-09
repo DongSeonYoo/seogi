@@ -26,10 +26,10 @@ import { joinSplitSentences } from "../shared/transcript";
 import { glossaryPrompt, glossaryTerms, isPromptEcho, splitUtterances } from "./transcription";
 import { openDb } from "./db";
 import { History, perform } from "./library";
-import { diarize } from "./diarize";
+import { diarize, stopDiarize } from "./diarize";
 import { cleanModelDownloads, ensureModels } from "./modelFiles";
 import { embedVoice } from "./voices";
-import { assignSpeakers, AudioRing, nameBetween, speakerTurns, VoiceBook } from "./speakers";
+import { assignSpeakers, AudioRing, cleanTurns, nameBetween, speakerTurns, VoiceBook } from "./speakers";
 import { LiveCaptions, openLiveStream } from "./live";
 import { openLocalStream } from "./localSpeech";
 import { signInChatGPT, signOutChatGPT } from "./chatgpt";
@@ -319,6 +319,7 @@ app.whenReady().then(async () => {
   app.on("before-quit", () => {
     void removeAudio(db.purgeDeleted(), true);
     void stopCohere();
+    void stopDiarize();
   });
 
   /** `tailMs`: how long a stop waits for captions the renderer still sends (GPT-Live). */
@@ -531,9 +532,19 @@ app.whenReady().then(async () => {
   // An audio file dropped on an unrecorded session, decoded by the renderer to 16 kHz mono. It is
   // one mixed track, kept as "system" (the other side), since nobody in it is the person at this
   // Mac. Speakers are told apart first and each speaker turn is transcribed on its own, so every
-  // line gets its voice and the time that voice started; without diarization (no models, no
+  // line gets its voice and the time that voice started; without diarization (no model, no
   // network) it falls back to plain 30 s windows with no speakers.
   const importProgress = (id: number, p: ImportProgress | null) => broadcast("import-progress", id, p);
+  /** Who spoke when, with the "models" phase shown only while the model downloads. */
+  async function speakersOf(id: number, samples: Float32Array) {
+    if (!modelReady("nemotron-diar")) {
+      importProgress(id, { phase: "models" });
+      await downloadModel("nemotron-diar");
+    }
+    importProgress(id, { phase: "speakers" });
+    return diarize(samples);
+  }
+  // The embedding model that names the other side's voices while recording.
   let loadingModels: ReturnType<typeof ensureModels> | undefined;
   const speakerModels = () =>
     (loadingModels ??= ensureModels(modelsDir).finally(() => {
@@ -551,10 +562,7 @@ app.whenReady().then(async () => {
 
     let turns: { start: number; end: number; speaker?: number }[];
     try {
-      importProgress(id, { phase: "models" });
-      const models = await speakerModels();
-      importProgress(id, { phase: "speakers" });
-      turns = speakerTurns(await diarize(toFloat32(pcm), models));
+      turns = speakerTurns(cleanTurns(await speakersOf(id, toFloat32(pcm))));
     } catch (e) {
       console.warn("[seogi] diarization unavailable, importing without speakers:", e);
       turns = [];
@@ -751,10 +759,7 @@ app.whenReady().then(async () => {
     if (separating.has(id)) return;
     separating.add(id);
     try {
-      importProgress(id, { phase: "models" });
-      const models = await speakerModels();
-      importProgress(id, { phase: "speakers" });
-      const turns = speakerTurns(await diarize(samples, models));
+      const turns = speakerTurns(await speakersOf(id, samples));
       const m = db.getMeeting(id);
       db.setSpeakers(id, assignSpeakers(m?.utterances.filter((u) => u.track === "system") ?? [], turns));
       // Voices are numbered afresh, so names given to the old numbers would land on other people.

@@ -26,6 +26,25 @@ export function speakerTurns(segments: SpeakerSegment[]): Turn[] {
 }
 
 /**
+ * Turns fit to transcribe one by one, in time order. Nemotron finds many very short turns (a
+ * quarter under 0.5 s on an hour's meeting): one shorter than `minSec` joins the turn before it,
+ * or the one after when it comes first. A turn overlapping earlier ones starts where they end,
+ * so no audio is transcribed twice; one inside an earlier turn is dropped.
+ */
+export function cleanTurns(segments: SpeakerSegment[], minSec = 0.5): SpeakerSegment[] {
+  const out: SpeakerSegment[] = [];
+  let lead: SpeakerSegment | undefined; // short turns before the first long one
+  for (const s of [...segments].sort((a, b) => a.start - b.start)) {
+    const last = out.at(-1);
+    const start = last ? Math.max(s.start, last.end) : s.start;
+    if (s.end - start >= minSec) out.push({ start: last ? start : Math.min(start, lead?.start ?? start), end: s.end, speaker: s.speaker });
+    else if (last) last.end = Math.max(last.end, s.end);
+    else lead = { start: lead?.start ?? s.start, end: Math.max(lead?.end ?? s.end, s.end), speaker: lead?.speaker ?? s.speaker };
+  }
+  return out.length || !lead ? out : [lead];
+}
+
+/**
  * Gives each recorded caption line the voice that talks most during it. A line runs until the
  * next line starts (at most one turn's length); a line in no voice's stretch takes the nearest.
  * Speakers are renumbered 1, 2, … in order of first line, so a voice with no lines leaves no gap.
