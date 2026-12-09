@@ -2,7 +2,8 @@ import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "no
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { LiveEvent, LocalDownloadModel } from "../shared/types.ts";
+import { storedMessage } from "../shared/i18n.ts";
+import { MODEL_NAME, type LiveEvent, type LocalDownloadModel } from "../shared/types.ts";
 import { CommitPolicy, LONG_SEC, quietestCut, type LiveStream } from "./live.ts";
 import { SAMPLE_RATE, toFloat32, wavToFloat32 } from "./wav.ts";
 
@@ -121,7 +122,7 @@ async function loadLib(): Promise<TranscribeModule> {
 async function ensureSession(id: CohereModelId): Promise<Loaded> {
   if (loaded?.id === id) return loaded;
   if (!cohereReady(id)) {
-    throw new Error(`The ${id === "cohere-2" ? "Cohere Transcribe 2" : "Cohere Transcribe 2 Nano"} model is not downloaded (Settings › Models).`);
+    throw new Error(storedMessage("error.cohereMissing", { name: MODEL_NAME[id] }));
   }
   if (loaded) {
     loaded.session.dispose();

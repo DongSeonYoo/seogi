@@ -346,12 +346,15 @@ app.whenReady().then(async () => {
   }
   const shifted = (view: LiveView, by: number): LiveView =>
     by ? { ...view, lines: view.lines.map((l) => ({ ...l, startSec: l.startSec + by })) } : view;
+  /** Errors may be stored messages (opening audio, a missing Cohere model): worded here. */
+  const viewOf = (entry: LiveSession): LiveView => {
+    const view = shifted(entry.captions.view(), entry.offsetSec);
+    const error = entry.openingError ?? view.error;
+    return { ...view, error: error && showStored(error, tr()) };
+  };
   const sendLive = (id: number, token?: number) => {
     const entry = sessionFor(id, token);
-    if (!entry) return;
-    const view = shifted(entry.captions.view(), entry.offsetSec);
-    if (entry.openingError) view.error = showStored(entry.openingError, tr());
-    (id === LIVE_TEST_ID ? settingsWin : win)?.webContents.send("live", id, view, token);
+    if (entry) (id === LIVE_TEST_ID ? settingsWin : win)?.webContents.send("live", id, viewOf(entry), token);
   };
 
   /**
@@ -622,7 +625,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("liveView", (_e, id: number) => {
     const entry = id === LIVE_TEST_ID ? undefined : live.get(id);
-    return entry ? shifted(entry.captions.view(), entry.offsetSec) : null;
+    return entry ? viewOf(entry) : null;
   });
   ipcMain.on("liveAudio", (_e, id: number, track: Track, pcm: Int16Array, token?: number) => {
     const entry = sessionFor(id, token);
