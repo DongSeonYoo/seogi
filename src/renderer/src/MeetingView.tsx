@@ -363,7 +363,9 @@ function SessionOptions({ meeting: m, running }: { meeting: MeetingDetail; runni
   const [settings, setSettings] = useState<{ s: Settings; qgridUp: boolean } | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   useEffect(() => {
-    void Promise.all([window.api.getSettings(), window.api.qgridUp()]).then(async ([s, qgridUp]) => {
+    void window.api.getSettings().then(async (s) => {
+      // Asked only when qgrid could take captions or translation, as the main process does.
+      const qgridUp = (s.qgrid.live.on || s.qgrid.summary.on) && (await window.api.qgridUp());
       setSettings({ s, qgridUp });
       const r = await window.api.listModels("live", effectiveLive(s, qgridUp).provider);
       // A session picks between the models that suit a meeting (on qgrid: GPT-Live, clean
@@ -1283,8 +1285,8 @@ function SummaryView({ meeting: m, pane, onTime }: { meeting: MeetingDetail; pan
   const [models, setModels] = useState<ModelOption[]>([]);
   const [saved, setSaved] = useState<string | null>(null);
   useEffect(() => {
-    void Promise.all([window.api.getSettings(), window.api.qgridUp()]).then(async ([s, qgridUp]) => {
-      const choice = effectiveSummary(s, qgridUp);
+    void window.api.getSettings().then(async (s) => {
+      const choice = effectiveSummary(s, s.qgrid.summary.on && (await window.api.qgridUp()));
       setSaved(choice.model);
       const r = await window.api.listModels("summary", choice.provider);
       setModels(r.ok ? r.models.filter((x) => x.available) : []);
